@@ -871,6 +871,10 @@ AI 에이전트(당신)가 개발 중 **실제로 저질렀던 치명적인 실�
      - 이로 인해 1회성 토큰(`a-XX.1fichier.com/cXXXXX`)이 다운로드 시작 직전에 1바이트 Range 요청으로 즉시 소진되어, 본체 다운로드 엔진이 접속했을 때는 **HTTP 410 Gone (`Expired/invalid token`)**이 반환되고 236분 IP 쿨다운이 걸리는 치명적 결함 발생.
      - **방지 원칙**: 링크 추출기 내에서도 발급받은 직링크에 대해서는 절대로 `QueryUrlInfo`를 호출하지 말 것. 파일명과 용량은 랜딩 페이지 HTML(`<span class="tier-name">`, `<span class="tier-feat">`)에서 정규식으로 안전하게 파싱하고, 직링크는 온전한 미사용 상태 그대로 본체 `DownloadDirectStream`으로 넘길 것. 또한 1fichier 무료 쿨다운(대기 시간) 감지 시 무의미한 에러 대신 정확한 대기 분(`N분 대기 필요`)을 사용자에게 통지할 것.
 
+  5. **직링 자체가 입력으로 들어온 경우 `Resolve1Fichier` 조기 반환 (2026-12-01, v1.6.5)**:
+     - **실제 실수**: 사용자가 파일 페이지가 아니라 이미 발급된 직링(`a-XX.1fichier.com/c...`)을 그대로 붙여넣으면, `Resolve1Fichier`가 이를 파일 페이지로 오인해 첫 단계에서 `DownloadBuffer` GET으로 조회해버려 1회용 토큰이 그 자리에서 탔다. 이후 본체 다운로드 GET은 410 Gone으로 실패했다. 크롬은 한 번만 GET해서 되는데 프로그램만 두 번 접속한 셈이었다.
+     - **방지 원칙**: `Resolve1Fichier` 진입 즉시 입력 URL이 직링(`1fichier.com/c` 포함)이면 GET/POST를 일절 하지 않고 직링을 그대로 `outDirectUrl`로 반환할 것. 파일명/크기는 다운로드 때 응답 헤더(`Content-Disposition`/`Content-Length`)에서 가져온다. 또한 직링 다운로드 시 Referer가 비어 있으면 `https://1fichier.com/`을 기본 Referer로 보내, Referer 없이 GET해 차단/HTML 오류 페이지가 와서 토큰이 타는 것을 막을 것.
+
 ---
 
 ### 📦 바이너리/설치 파일 다운로드 시 Content-Encoding 압축 해제 비활성화(autoDecomp = 0) 및 `Accept-Encoding: identity` 강제 원칙

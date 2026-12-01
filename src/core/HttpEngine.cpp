@@ -691,6 +691,10 @@ bool HttpEngine::DownloadDirectStream(
     if (effectiveReferer.empty()) {
         if (url.find(L"surrit.com") != std::wstring::npos) {
             effectiveReferer = L"https://missav123.com/";
+        } else if (url.find(L"1fichier.com") != std::wstring::npos) {
+            // 1fichier 직링: Referer가 없으면 파일 페이지로 간주해 기본 Referer를 보낸다.
+            // Referer 없이 GET하면 차단/HTML 오류 페이지가 와서 1회용 토큰이 탈 수 있다.
+            effectiveReferer = L"https://1fichier.com/";
         }
     }
 

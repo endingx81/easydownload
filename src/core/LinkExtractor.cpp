@@ -514,6 +514,16 @@ bool LinkExtractor::Resolve1Fichier(
     int64_t& outFileSize,
     std::atomic<bool>& abortFlag
 ) {
+    // 직링(a-XX.1fichier.com/c...)이 이미 들어온 경우: 1회용 토큰이라 사전 조회(GET/POST)를 하면 안 된다.
+    // 여기서 GET 한 번이면 토큰이 타서 실제 다운로드가 410 Gone으로 실패한다.
+    // 직링을 그대로 반환하고, 파일명/크기는 다운로드 때 응답 헤더(Content-Disposition/Content-Length)에서 가져온다.
+    if (fUrl.find(L"1fichier.com/c") != std::wstring::npos) {
+        outDirectUrl = fUrl;
+        outFilename = HttpEngine::ExtractFilenameFromUrl(fUrl);
+        outFileSize = 0;
+        return true;
+    }
+
     // 1. Initial GET to retrieve page, filename, filesize, and establish session
     std::string html;
     if (!HttpEngine::DownloadBuffer(fUrl, L"https://nswvault.com/", L"", html, abortFlag)) {
