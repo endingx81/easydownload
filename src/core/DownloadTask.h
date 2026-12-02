@@ -350,6 +350,10 @@ private:
     std::mutex m_fileWriteMutex;
 
     std::thread m_mainThread;
+    // Start() 동시 호출 방지용. 삭제 시 여러 스레드가 CheckQueue()->Start()를
+    // 동시에 부르면 m_mainThread를 두 번 만들어 joinable 스레드를 소멸시켜
+    // std::terminate()로 뻗음 (0xc0000409).
+    std::mutex m_startMutex;
     std::vector<std::thread> m_workerThreads;
 
     std::function<void(DownloadTask*)> m_onStatusChanged;

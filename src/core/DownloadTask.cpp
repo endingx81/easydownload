@@ -138,13 +138,19 @@ DownloadTask::DownloadTask(
 
 DownloadTask::~DownloadTask() {
     Cancel();
-    if (m_mainThread.joinable()) {
+    // 자기 스레드를 join하면 std::system_error -> terminate -> 크래시.
+    // (WaitForExit()와 같은 가드.)
+    if (m_mainThread.joinable() && std::this_thread::get_id() != m_mainThread.get_id()) {
         m_mainThread.join();
     }
 }
 
 void DownloadTask::Start() {
-    if (m_status == TaskStatus::Downloading) return;
+    // 같은 작업에 Start()가 동시에 들어오면 m_mainThread를 두 번 만들어
+    // joinable 스레드 소멸 -> std::terminate() -> 크래시(0xc0000409).
+    // 삭제 시 수십 개의 정리 스레드가 CheckQueue()를 동시에 부르는 경로에서 발생.
+    std::lock_guard<std::mutex> lock(m_startMutex);
+    if (m_status == TaskStatus::Downloading || m_status == TaskStatus::Connecting) return;
 
     m_abortFlag = false;
     m_pauseFlag = false;
