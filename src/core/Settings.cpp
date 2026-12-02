@@ -161,6 +161,8 @@ void Settings::Load() {
     } else {
         m_autoStartWithWindows = (hasTask || hasRunKey);
     }
+    // 로드한 값이 곧 시스템에 적용된 상태로 간주 (다음 Set에서 같은 값이면 schtasks 생략).
+    m_autoStartSystemState = m_autoStartWithWindows;
 }
 
 void Settings::Save() {
@@ -188,6 +190,12 @@ void Settings::Save() {
 }
 
 void Settings::SetAutoStartWithWindows(bool enable) {
+    // 자동 시작 값이 안 바뀌었으면 schtasks(최대 5초 대기)를 다시 실행하지 않는다.
+    // (설정 저장 시마다 Save()와 대화상자가 각각 한 번씩 부르던 게 버벅임의 원인.)
+    if (m_autoStartSystemState == enable) {
+        m_autoStartWithWindows = enable;
+        return;
+    }
     m_autoStartWithWindows = enable;
 
     WCHAR exePath[MAX_PATH] = { 0 };
@@ -229,6 +237,7 @@ void Settings::SetAutoStartWithWindows(bool enable) {
     // 3. Save to config.ini
     std::wstring iniPath = GetConfigFilePath();
     WritePrivateProfileStringW(L"General", L"AutoStart", enable ? L"1" : L"0", iniPath.c_str());
+    m_autoStartSystemState = enable;
 }
 
 } // namespace EasyDownload

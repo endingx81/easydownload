@@ -75,6 +75,9 @@ private:
     bool m_adaptiveSpeedSplitting{ true };
     int m_maxConcurrentTasks{ 3 };
     bool m_autoStartWithWindows{ true };
+    // 시스템(작업 스케줄러 + 레지스트리)에 실제로 적용된 자동 시작 상태.
+    // SetAutoStartWithWindows()가 schtasks를 매번 다시 실행하지 않게 한다.
+    bool m_autoStartSystemState{ true };
     bool m_startMinimized{ false };
     bool m_autoCloseDownloadWindow{ false };
     int m_bridgePort{ 18989 };
