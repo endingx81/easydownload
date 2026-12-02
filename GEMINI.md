@@ -1140,3 +1140,10 @@ AI 에이전트(당신)가 개발 중 **실제로 저질렀던 치명적인 실�
 - **⭐ 설정에 '다운로드 완료 시 다운로드창 자동닫기' 추가 (사용자 요청)**: Settings에 `AutoCloseDownloadWindow` (기본값 off, config.ini General 섹션에 저장) 추가. 설정 대화상자 일반 탭에 체크박스 추가 (그룹박스 높이 54→72, 설명문 아래로 이동). 체크하면 각 다운로드 진행 창의 '완료 시 닫기' 체크박스가 체크된 상태로 뜸 (`DownloadProgressDialog` 초기화 시 설정값 반영, 꺼져 있으면 이전 창에서 쓴 값 유지).
 - **빌드**: EasyDownload.exe 994,816 bytes, v1.8.1.0, 오류 0개. Setup `EasyDownload_v1.8.1_Setup.exe` 27,756,865 bytes (+ `~/workspace/` 복사본).
 - **PENDING USER TEST**: v1.8.1 설치 후 (1) 다운로드 리스트에서 항목 삭제 → 폴더에 .egpart 파일이 새로 안 생기는지, (2) 설정에서 '다운로드 완료 시 다운로드창 자동닫기' 체크 → 새 다운로드 창의 체크박스가 체크된 상태로 뜨는지, 완료 시 창이 자동으로 닫히는지 확인.
+
+
+## v1.8.2 다운로드 리스트 Ctrl+A 전체선택 (2026-12-02)
+- **⭐ Ctrl+A 전체선택 (사용자 요청)**: 다운로드 리스트에서 Ctrl+A를 눌러도 아무 일도 안 일어남. **원인**: Win32 ListView는 Ctrl+A를 기본적으로 처리하지 않고, `MainWindow`의 `LVN_KEYDOWN` 핸들러도 Delete 키만 처리하고 있었음.
+- **수정**: `LVN_KEYDOWN`에 Ctrl+A 분기 추가 — `wVKey == 'A'` + `GetAsyncKeyState(VK_CONTROL)` 확인 시 `ListView_GetItemCount`만큼 `ListView_SetItemState(..., LVIS_SELECTED)`로 전체 선택. 이제 Ctrl+A 후 Delete 키로 전체 삭제 가능.
+- **빌드**: EasyDownload.exe 994,816 bytes, v1.8.2.0, 오류 0개. Setup `EasyDownload_v1.8.2_Setup.exe` 27,760,543 bytes + `EasyDownload_v1.8.2_Setup.zip` 27,513,022 bytes (프로젝트 폴더 + `~/workspace/` 복사본, v1.8.1 파일은 삭제). GitHub 릴리즈 v1.8.2 배포 완료 (커밋 0119a6d, 태그 v1.8.2, 에셋 2개).
+- **PENDING USER TEST**: v1.8.2 설치 후 다운로드 리스트에서 Ctrl+A → 전부 선택되는지, Delete 키로 전체 삭제되는지 확인.
