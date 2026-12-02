@@ -77,6 +77,159 @@
   // -------------------------------------------------------------
   // 2. TOP FRAME ONLY: DOM BUTTONS & QUALITY DROPDOWN MENU
   // -------------------------------------------------------------
+  // -------------------------------------------------------------
+  // Filecrypt container + filekeeper.net auto-download
+  // filecrypt.cc blocks non-browser clients (Cloudflare 403 even from the
+  // PC), so the container can only be read through the browser. The content
+  // script extracts the /Link/... rows here; background.js opens one link at
+  // a time in a background tab, and this script clicks "Free download" on
+  // the filekeeper.net page so the existing download interceptor can forward
+  // the real URL to EasyDownload (tagged with the container group).
+  // -------------------------------------------------------------
+  (function filecryptInit() {
+    try {
+      const host = location.hostname;
+      const path = location.pathname;
+
+      // --- filekeeper.net/download: wait for "Free download", click it ---
+      if (host.includes("filekeeper.net") && path.includes("/download")) {
+        // Block ad popups: clicking "Free download" also opens an ad window
+        // via window.open. Allow only filekeeper URLs and real file downloads;
+        // block everything else (ad networks / landing pages).
+        try {
+          const origOpen = window.open.bind(window);
+          window.open = function (url, ...rest) {
+            const u = String(url || "");
+            const isFile = /\.(rar|zip|7z|exe|msi|dmg|iso|mp4|mkv|avi|mov|pdf|bin|pkg|001|002|003)([?#]|$)/i.test(u);
+            if (u.includes("filekeeper") || isFile) {
+              return origOpen(url, ...rest);
+            }
+            console.log("[EasyDownload] filekeeper: blocked popup:", u);
+            return null;
+          };
+        } catch (e) {}
+        let clicked = false;
+        const tryClick = () => {
+          if (clicked) return false;
+          const btns = Array.from(document.querySelectorAll("button, a, input[type=button], input[type=submit]"));
+          const btn = btns.find(b => {
+            const t = (b.textContent || b.value || "").trim().toLowerCase();
+            return t === "free download" || t.includes("free download");
+          });
+          if (btn && !btn.disabled && btn.offsetParent !== null) {
+            clicked = true;
+            console.log("[EasyDownload] filekeeper: clicking Free download");
+            btn.click();
+            return true;
+          }
+          return false;
+        };
+        if (!tryClick()) {
+          const obs = new MutationObserver(() => { if (tryClick()) obs.disconnect(); });
+          obs.observe(document.documentElement, { childList: true, subtree: true });
+          // Poll for 120s (not 30s): the filekeeper countdown is driven by
+          // requestAnimationFrame, which is paused while the tab is in the
+          // background, so the button can appear much later than 30s after
+          // page load (e.g. when the user brings the tab forward). The
+          // filecrypt 90s per-link timeout bounds the tab lifetime anyway.
+          let n = 0;
+          const iv = setInterval(() => {
+            if (clicked || ++n > 120) { clearInterval(iv); obs.disconnect(); return; }
+            if (tryClick()) { clearInterval(iv); obs.disconnect(); }
+          }, 1000);
+        }
+        return;
+      }
+
+      // --- filecrypt.cc/Container/: extract /Link/... rows ---
+      if (host.includes("filecrypt.cc") && path.startsWith("/Container/")) {
+        // Block ad popups here too: opening a /Link/... also spawns ad windows
+        // via window.open. Same rule as filekeeper: allow only filekeeper URLs
+        // and real file downloads.
+        try {
+          const origOpen = window.open.bind(window);
+          window.open = function (url, ...rest) {
+            const u = String(url || "");
+            const isFile = /\.(rar|zip|7z|exe|msi|dmg|iso|mp4|mkv|avi|mov|pdf|bin|pkg|001|002|003)([?#]|$)/i.test(u);
+            if (u.includes("filekeeper") || u.includes("filecrypt") || isFile) {
+              return origOpen(url, ...rest);
+            }
+            console.log("[EasyDownload] filecrypt: blocked popup:", u);
+            return null;
+          };
+        } catch (e) {}
+        const containerId = path.split("/").filter(Boolean).pop().replace(/\.html?$/i, "") || "unknown";
+        const extractLinks = () => {
+          const links = [];
+          const seen = new Set();
+          document.querySelectorAll('a[href*="/Link/"]').forEach(a => {
+            const href = a.getAttribute("href") || "";
+            if (!/\/Link\/[A-F0-9]+\.html?$/i.test(href)) return;
+            const abs = new URL(href, location.origin).href;
+            if (seen.has(abs)) return;
+            seen.add(abs);
+            let row = a.closest("tr") || a.closest("div") || a.parentElement;
+            let filename = "";
+            let size = "";
+            if (row) {
+              const text = row.textContent || "";
+              const fm = text.match(/([A-Za-z0-9._\- ]+\.(?:rar|zip|7z|iso|mkv|mp4|exe|pdf|bin|pkg|001|002|003))/i);
+              if (fm) filename = fm[1].trim();
+              const sm = text.match(/(\d+(?:\.\d+)?\s*(?:GB|MB|KB))/i);
+              if (sm) size = sm[1].trim();
+            }
+            links.push({ url: abs, filename, size });
+          });
+          return links;
+        };
+
+        const sendLinks = () => {
+          const links = extractLinks();
+          if (links.length === 0) return false;
+          chrome.runtime.sendMessage({
+            action: "filecrypt-container",
+            containerId,
+            links
+          }).catch(() => {});
+          console.log("[EasyDownload] filecrypt container:", containerId, "links:", links.length);
+          return true;
+        };
+
+        // Auto-start when EasyDownload opened this page (#easydownload hash).
+        if (location.hash.includes("easydownload")) {
+          let tries = 0;
+          const iv = setInterval(() => {
+            if (sendLinks() || ++tries > 10) clearInterval(iv);
+          }, 1000);
+        } else {
+          // Manual trigger: floating button to download all files in the container.
+          const showButton = () => {
+            if (document.getElementById("easydownload-filecrypt-btn")) return;
+            const links = extractLinks();
+            if (links.length === 0) return;
+            const btn = document.createElement("button");
+            btn.id = "easydownload-filecrypt-btn";
+            btn.textContent = "EasyDownload로 " + links.length + "개 파일 모두 받기";
+            btn.style.cssText = "position:fixed;top:12px;right:12px;z-index:999999;background:#0284C7;color:#fff;border:0;border-radius:8px;padding:10px 14px;font-size:14px;font-weight:700;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.3);";
+            btn.addEventListener("click", () => {
+              btn.disabled = true;
+              btn.textContent = "EasyDownload로 전송 중...";
+              sendLinks();
+            });
+            document.body.appendChild(btn);
+          };
+          if (document.readyState === "loading") {
+            document.addEventListener("DOMContentLoaded", showButton);
+          } else {
+            showButton();
+          }
+        }
+      }
+    } catch (e) {
+      console.warn("[EasyDownload] filecrypt init error:", e);
+    }
+  })();
+
   let detectedStreams = [];
   const activeTargets = []; // { targetElement, buttonEl }
   let currentDropdown = null;

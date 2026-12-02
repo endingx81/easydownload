@@ -4,6 +4,7 @@
 #include <shellapi.h>
 #include <string>
 #include <vector>
+#include <map>
 #include <memory>
 #include <atomic>
 #include "../core/DownloadTask.h"
@@ -68,6 +69,11 @@ private:
     bool m_isDraggingOrSizing{ false };
 
     std::wstring m_selectedTaskId;
+
+    // Filecrypt/container sequential chains: group key -> last task id added
+    // in that group. A new extension download carrying the same group depends
+    // on the previous task, so the whole container downloads one file at a time.
+    std::map<std::wstring, std::wstring> m_groupLastTaskId;
 };
 
 } // namespace EasyDownload

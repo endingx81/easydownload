@@ -2,10 +2,26 @@
 #include <algorithm>
 #include <vector>
 #include <iostream>
+#include <fstream>
 
 #pragma comment(lib, "winhttp.lib")
 
 namespace EasyDownload {
+
+// [DEBUG] 모든 HTTP 요청을 %TEMP%\easydownload-debug.log 에 기록 (1fichier 410 원인 추적용, 임시)
+static void DebugLogHttp(const std::wstring& tag, const std::wstring& url, int status) {
+    WCHAR tmpPath[MAX_PATH] = { 0 };
+    GetTempPathW(MAX_PATH, tmpPath);
+    std::wstring logPath = std::wstring(tmpPath) + L"easydownload-debug.log";
+    std::wofstream out(logPath, std::ios::app);
+    if (!out) return;
+    SYSTEMTIME st = { 0 };
+    GetLocalTime(&st);
+    out << L"[" << st.wHour << L":" << st.wMinute << L":" << st.wSecond << L"] "
+        << tag << L" status=" << status << L" url=" << url << L"\n";
+    out.flush();
+}
+
 
 static const WCHAR* DEFAULT_USER_AGENT = L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -251,6 +267,7 @@ bool HttpEngine::QueryUrlInfo(
     const std::wstring& userAgent
 ) {
     outInfo.finalUrl = url;
+    DebugLogHttp(L"QueryUrlInfo", url, 0);
     outInfo.statusCode = 0;
     outInfo.contentLength = -1;
     outInfo.acceptRanges = false;
@@ -366,6 +383,7 @@ bool HttpEngine::QueryUrlInfo(
             WINHTTP_NO_HEADER_INDEX
         );
         outInfo.statusCode = statusCode;
+        DebugLogHttp(L"QueryUrlInfo", url, (int)statusCode);
 
         // Query final redirected URL if available
         DWORD finalUrlLen = 0;
@@ -647,6 +665,7 @@ bool HttpEngine::DownloadDirectStream(
     HttpHeadInfo& outInfo,
     std::function<HANDLE(const HttpHeadInfo& info)> onHeadersReceived
 ) {
+    DebugLogHttp(L"DownloadDirectStream", url, 0);
     outInfo.finalUrl = url;
     outInfo.statusCode = 0;
     outInfo.contentLength = -1;
@@ -777,6 +796,7 @@ bool HttpEngine::DownloadDirectStream(
         WINHTTP_NO_HEADER_INDEX
     );
     outInfo.statusCode = (int)statusCode;
+    DebugLogHttp(L"DownloadDirectStream", url, (int)statusCode);
 
     // Content-Length
     WCHAR lenBuf[64] = { 0 };
@@ -818,11 +838,18 @@ bool HttpEngine::DownloadDirectStream(
         outInfo.contentType = typeBuf;
     }
 
-    // Content-Disposition
-    WCHAR dispBuf[512] = { 0 };
-    DWORD dispSize = sizeof(dispBuf);
-    if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_CONTENT_DISPOSITION, WINHTTP_HEADER_NAME_BY_INDEX, dispBuf, &dispSize, WINHTTP_NO_HEADER_INDEX)) {
-        outInfo.filename = ExtractFilenameFromContentDisposition(dispBuf);
+    // Content-Disposition (two-pass: a fixed 512-char buffer truncated long filenames,
+    // leaving the file as download.bin. Query the required size first, then allocate.)
+    {
+        DWORD dispSize = 0;
+        WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_CONTENT_DISPOSITION, WINHTTP_HEADER_NAME_BY_INDEX, NULL, &dispSize, WINHTTP_NO_HEADER_INDEX);
+        if (dispSize > 0) {
+            std::vector<WCHAR> dispBuf(dispSize / sizeof(WCHAR) + 1, 0);
+            DWORD bufBytes = dispSize;
+            if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_CONTENT_DISPOSITION, WINHTTP_HEADER_NAME_BY_INDEX, dispBuf.data(), &bufBytes, WINHTTP_NO_HEADER_INDEX)) {
+                outInfo.filename = ExtractFilenameFromContentDisposition(std::wstring(dispBuf.data()));
+            }
+        }
     }
     if (outInfo.filename.empty()) {
         outInfo.filename = ExtractFilenameFromUrl(url);
@@ -904,8 +931,10 @@ bool HttpEngine::DownloadBuffer(
     std::string& outData,
     std::atomic<bool>& abortFlag,
     const std::wstring& customHeaders,
-    int* outStatusCode
+    int* outStatusCode,
+    std::wstring* outCookies
 ) {
+    DebugLogHttp(L"DownloadBuffer", url, 0);
     if (outStatusCode) *outStatusCode = 0;
     outData.clear();
     URL_COMPONENTS urlComp = { 0 };
@@ -1019,6 +1048,45 @@ bool HttpEngine::DownloadBuffer(
         WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
             WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &dwSize, WINHTTP_NO_HEADER_INDEX);
         if (outStatusCode) *outStatusCode = (int)statusCode;
+        DebugLogHttp(L"DownloadBuffer", url, (int)statusCode);
+
+        // Capture response cookies (Set-Cookie) so a follow-up POST can reuse the
+        // same session. 1fichier ties its free-download countdown to the session
+        // cookie; POSTing without it starts a fresh session whose countdown never
+        // elapsed, so no direct link is returned.
+        if (outCookies) {
+            outCookies->clear();
+            DWORD rawSize = 0;
+            WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, NULL, &rawSize, WINHTTP_NO_HEADER_INDEX);
+            if (rawSize > 0) {
+                std::vector<WCHAR> rawBuf(rawSize / sizeof(WCHAR) + 1, 0);
+                DWORD bufBytes = rawSize;
+                if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, rawBuf.data(), &bufBytes, WINHTTP_NO_HEADER_INDEX)) {
+                    std::wstring rawHeaders(rawBuf.data());
+                    std::wstring lower = rawHeaders;
+                    for (auto& c : lower) c = (wchar_t)towlower(c);
+                    size_t pos = 0;
+                    while (true) {
+                        size_t found = lower.find(L"set-cookie:", pos);
+                        if (found == std::wstring::npos) break;
+                        size_t valStart = found + 11;
+                        size_t lineEnd = rawHeaders.find(L"\r\n", valStart);
+                        if (lineEnd == std::wstring::npos) lineEnd = rawHeaders.length();
+                        std::wstring cookieLine = rawHeaders.substr(valStart, lineEnd - valStart);
+                        size_t semi = cookieLine.find(L';');
+                        if (semi != std::wstring::npos) cookieLine = cookieLine.substr(0, semi);
+                        // Trim leading spaces.
+                        size_t first = cookieLine.find_first_not_of(L" \t");
+                        if (first != std::wstring::npos) cookieLine = cookieLine.substr(first);
+                        if (!cookieLine.empty()) {
+                            if (!outCookies->empty()) *outCookies += L"; ";
+                            *outCookies += cookieLine;
+                        }
+                        pos = lineEnd;
+                    }
+                }
+            }
+        }
 
         if (statusCode >= 200 && statusCode < 400) {
             std::vector<char> buffer(64 * 1024);

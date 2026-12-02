@@ -227,6 +227,9 @@ bool DownloadManager::DeleteTask(const std::wstring& id, bool deleteFileOnDisk) 
         // Perform cancellation, thread wait, and file deletion asynchronously in a detached background thread!
         // The UI thread returns in 0ms without ANY freeze!
         std::thread([target, deleteFileOnDisk]() {
+            // 리스트 삭제만으로 .egpart 파일이 새로 생기지 않게 한다.
+            // (Cancel()이 SaveResumeState()를 호출하기 때문.)
+            target->SuppressResumeSave();
             target->Cancel();
             target->WaitForExit();
             if (deleteFileOnDisk) {

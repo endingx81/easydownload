@@ -14,10 +14,18 @@ namespace EasyDownload {
 enum class TaskStatus {
     Queued,
     Connecting,
+    Waiting,   // waiting out a host countdown / cooldown (1fichier); shows remaining time
     Downloading,
     Paused,
     Completed,
     Error
+};
+
+// What the task is waiting for while status == Waiting.
+enum class WaitKind {
+    None,
+    Countdown,  // 1fichier free-download countdown (var ct)
+    Cooldown    // 1fichier free-tier "wait N minutes" between downloads
 };
 
 struct ChunkProgress {
@@ -158,6 +166,8 @@ public:
     void Pause();
     void Resume();
     void Cancel();
+    // 리스트에서 삭제될 때 이어받기 상태(.egpart) 저장을 막는다.
+    void SuppressResumeSave() { m_suppressResumeSave = true; }
     void WaitForExit();
 
     std::wstring GetId() const { return m_id; }
@@ -213,6 +223,10 @@ public:
     void SetUserAgent(const std::wstring& ua) {
         std::lock_guard<std::mutex> lock(m_metaMutex);
         m_userAgent = ua;
+    }
+    void SetCookies(const std::wstring& ck) {
+        std::lock_guard<std::mutex> lock(m_metaMutex);
+        m_cookies = ck;
     }
     std::wstring GetDependsOnId() const {
         std::lock_guard<std::mutex> lock(m_metaMutex);
@@ -270,6 +284,21 @@ public:
 
     void SetOnStatusChanged(std::function<void(DownloadTask*)> callback) { m_onStatusChanged = callback; }
 
+    // Called by the link resolver once per second while waiting out a host
+    // countdown/cooldown. Shows the remaining time in the task list so the user
+    // can tell the task is waiting (not stuck) and how long is left.
+    void SetWaitProgress(int remainingSec, WaitKind kind) {
+        m_waitKind.store(kind);
+        m_waitRemainingSec.store(remainingSec);
+        m_status.store(TaskStatus::Waiting);
+    }
+    void ClearWait() {
+        m_waitKind.store(WaitKind::None);
+        m_waitRemainingSec.store(0);
+        TaskStatus cur = m_status.load();
+        if (cur == TaskStatus::Waiting) m_status.store(TaskStatus::Connecting);
+    }
+
 private:
     void WorkerLoop();
     void WorkerThreadFunc(HANDLE hTargetFile);
@@ -294,6 +323,7 @@ private:
     std::atomic<int64_t> m_currentSpeed{ 0 };
     std::atomic<bool> m_abortFlag{ false };
     std::atomic<bool> m_pauseFlag{ false };
+    std::atomic<bool> m_suppressResumeSave{ false };
     std::atomic<int> m_activeWorkers{ 0 };
     bool m_isHls{ false };
     bool m_isYouTube{ false };
@@ -301,6 +331,8 @@ private:
     std::wstring m_audioFormat{ L"mp3" };
 
     std::atomic<TaskStatus> m_status{ TaskStatus::Queued };
+    std::atomic<WaitKind> m_waitKind{ WaitKind::None };
+    std::atomic<int> m_waitRemainingSec{ 0 };
     std::wstring m_errorMessage;
     std::wstring m_createdAt;
     std::wstring m_completedAt;

@@ -21,6 +21,9 @@ struct DownloadRequest {
     bool isVideo{ false };
     bool isAudioOnly{ false };
     std::wstring audioFormat;
+    // Filecrypt/container batch: all downloads sharing this group are chained
+    // sequentially (each depends on the previous task in the group).
+    std::wstring group;
 };
 
 struct VideoDetectedInfo {

@@ -64,7 +64,8 @@ public:
         std::string& outData,
         std::atomic<bool>& abortFlag,
         const std::wstring& customHeaders = L"",
-        int* outStatusCode = nullptr
+        int* outStatusCode = nullptr,
+        std::wstring* outCookies = nullptr
     );
 
     static bool PostBuffer(

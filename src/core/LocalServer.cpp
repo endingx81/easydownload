@@ -242,6 +242,7 @@ void LocalServer::HandleClient(SOCKET clientSock) {
             req.isAudioOnly = (body.find("\"isAudioOnly\":true") != std::string::npos ||
                                body.find("\"isAudioOnly\":\"true\"") != std::string::npos);
             req.audioFormat = ExtractJsonString(body, "audioFormat");
+            req.group = ExtractJsonString(body, "group");
 
             if (!req.url.empty() && m_onDownloadRequest) {
                 m_onDownloadRequest(req);

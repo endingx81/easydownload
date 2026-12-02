@@ -34,7 +34,11 @@ public:
     static std::vector<ExtractedLink> ParseRawText(const std::wstring& rawText, const std::wstring& hostFilter = L"");
 
     // Resolve intermediate redirects (e.g. nswvault -> send.now -> direct datatransfer.to URL)
-    static bool ResolveLink(ExtractedLink& link, std::atomic<bool>& abortFlag);
+    // onWait (optional): called once per second while waiting out a host countdown
+    // or cooldown, with (remainingSeconds, kindLabel). Lets the task show the
+    // remaining wait time in its status instead of looking stuck.
+    static bool ResolveLink(ExtractedLink& link, std::atomic<bool>& abortFlag,
+        std::function<void(int, const std::wstring&)> onWait = nullptr);
 
     // Convert HTML (clipboard fragment or raw markup) into Markdown formatted links [label](url)
     static std::wstring ConvertHtmlToMarkdown(const std::string& htmlUtf8);
@@ -46,7 +50,8 @@ public:
 private:
     static bool ResolveNswvault(const std::wstring& nswUrl, std::wstring& outTargetUrl, std::wstring& outSize, std::atomic<bool>& abortFlag);
     static bool ResolveSendNow(const std::wstring& sendUrl, std::wstring& outDirectUrl, std::wstring& outFilename, int64_t& outFileSize, std::atomic<bool>& abortFlag);
-    static bool Resolve1Fichier(const std::wstring& fUrl, std::wstring& outDirectUrl, std::wstring& outFilename, int64_t& outFileSize, std::atomic<bool>& abortFlag);
+    static bool Resolve1Fichier(const std::wstring& fUrl, std::wstring& outDirectUrl, std::wstring& outFilename, int64_t& outFileSize, std::atomic<bool>& abortFlag,
+        std::function<void(int, const std::wstring&)> onWait = nullptr);
     static bool ResolveMegaup(const std::wstring& megaUrl, std::wstring& outDirectUrl, std::wstring& outFilename, int64_t& outFileSize, bool& outNeedsHuman, std::atomic<bool>& abortFlag);
 };
 

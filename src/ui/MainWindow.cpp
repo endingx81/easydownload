@@ -10,6 +10,7 @@
 #include "../core/DownloadManager.h"
 #include "../core/HttpEngine.h"
 #include "../core/LocalServer.h"
+#include "../core/EmbeddedBrowser.h"
 #include "../core/Settings.h"
 #include "../core/DpiBypassManager.h"
 #include "../core/HlsDownloader.h"
@@ -403,6 +404,19 @@ void MainWindow::OnNewDownload() {
     bool immediate = true;
 
     if (NewDownloadDialog::Show(m_hWnd, url, savePath, parts, immediate)) {
+        // Filecrypt container: not a single file. Open it in the EMBEDDED
+        // WebView2 browser inside this program (no external Chrome, no
+        // extension): it reads the container, walks each /Link/ to its
+        // filekeeper page, clicks "Free download", and feeds each download
+        // back here sequentially. No download task is created here.
+        // NOTE: filecrypt.cc blocks non-browser clients (Cloudflare 403 even
+        // from the PC), so the program can never fetch the container itself;
+        // WebView2 is a real Chromium, so Cloudflare lets it through.
+        if (url.find(L"filecrypt.cc/Container/") != std::wstring::npos) {
+            EmbeddedBrowser::Instance().StartContainer(m_hWnd, url);
+            return;
+        }
+
         auto task = DownloadManager::Instance().AddTask(url, savePath, L"", L"", parts, immediate);
         RefreshTasksList();
         if (task) {
@@ -844,10 +858,55 @@ LRESULT MainWindow::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
             WCHAR combined[MAX_PATH] = { 0 };
             PathCombineW(combined, baseDir.c_str(), fname.c_str());
 
+            // Human-help reuse: the extension sent URL+cookies for a task that already
+            // failed on Cloudflare (user completed the check in the browser).
+            // Retry THAT task with the new cookies instead of creating a duplicate.
+            {
+                std::wstring reqOrig = !req->originalUrl.empty() ? req->originalUrl : req->url;
+                auto tasks = DownloadManager::Instance().GetAllTasks();
+                for (auto& t : tasks) {
+                    if (t->GetStatus() != TaskStatus::Error) continue;
+                    std::wstring err = t->GetErrorMessage();
+                    if (err.find(L"Cloudflare") == std::wstring::npos) continue;
+                    std::wstring tOrig = t->GetOriginalUrl();
+                    std::wstring tUrl = t->GetUrl();
+                    bool same = (!tOrig.empty() && (tOrig == reqOrig || tOrig == req->url || tOrig == req->referer)) ||
+                                (!tUrl.empty() && (tUrl == reqOrig || tUrl == req->url || tUrl == req->referer));
+                    if (!same) continue;
+                    t->SetCookies(req->cookies);
+                    if (!req->userAgent.empty()) t->SetUserAgent(req->userAgent);
+                    if (!req->referer.empty()) t->SetReferer(req->referer);
+                    t->SetUrl(req->url);
+                    if (!req->originalUrl.empty()) t->SetOriginalUrl(req->originalUrl);
+                    if (!fname.empty() && fname != L"download.bin") t->SetFilename(fname);
+                    t->SetSavePath(combined);
+                    t->SetErrorMessage(L"");
+                    t->Resume();
+                    RefreshTasksList();
+                    DownloadProgressDialog::Show(m_hWnd, t);
+                    delete req;
+                    return 0;
+                }
+            }
+
+            // Filecrypt/container sequential chain: if this download belongs to a
+            // group, it depends on the previous task in the same group so the
+            // container downloads one file at a time (in arrival order).
+            std::wstring dependsOnId;
+            if (!req->group.empty()) {
+                auto it = m_groupLastTaskId.find(req->group);
+                if (it != m_groupLastTaskId.end()) {
+                    dependsOnId = it->second;
+                }
+            }
+
             auto task = DownloadManager::Instance().AddTask(
                 req->url, combined, req->referer, req->cookies, 8, true, false,
-                L"", req->userAgent, req->originalUrl, req->isAudioOnly, req->audioFormat
+                dependsOnId, req->userAgent, req->originalUrl, req->isAudioOnly, req->audioFormat
             );
+            if (task && !req->group.empty()) {
+                m_groupLastTaskId[req->group] = task->GetId();
+            }
             if (task && isYouTube) {
                 task->SetIsYouTube(true);
             }

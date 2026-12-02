@@ -40,6 +40,9 @@ public:
     bool GetStartMinimized() const { return m_startMinimized; }
     void SetStartMinimized(bool val) { m_startMinimized = val; }
 
+    bool GetAutoCloseDownloadWindow() const { return m_autoCloseDownloadWindow; }
+    void SetAutoCloseDownloadWindow(bool val) { m_autoCloseDownloadWindow = val; }
+
     int GetBridgePort() const { return m_bridgePort; }
     void SetBridgePort(int port) { m_bridgePort = port; }
 
@@ -73,6 +76,7 @@ private:
     int m_maxConcurrentTasks{ 3 };
     bool m_autoStartWithWindows{ true };
     bool m_startMinimized{ false };
+    bool m_autoCloseDownloadWindow{ false };
     int m_bridgePort{ 18989 };
     bool m_dpiBypassEnabled{ true };
     int m_dpiBypassMode{ 0 };

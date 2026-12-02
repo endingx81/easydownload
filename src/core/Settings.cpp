@@ -103,6 +103,7 @@ void Settings::Load() {
 
     m_bridgePort = GetPrivateProfileIntW(L"Bridge", L"Port", 18989, iniPath.c_str());
     m_startMinimized = GetPrivateProfileIntW(L"General", L"StartMinimized", 0, iniPath.c_str()) != 0;
+    m_autoCloseDownloadWindow = GetPrivateProfileIntW(L"General", L"AutoCloseDownloadWindow", 0, iniPath.c_str()) != 0;
     m_dpiBypassEnabled = GetPrivateProfileIntW(L"DPI", L"Enabled", 1, iniPath.c_str()) != 0;
     m_dpiBypassMode = GetPrivateProfileIntW(L"DPI", L"Mode", 0, iniPath.c_str());
     if (m_dpiBypassMode < 0 || m_dpiBypassMode > 2) m_dpiBypassMode = 0;
@@ -173,6 +174,7 @@ void Settings::Save() {
     WritePrivateProfileStringW(L"Engine", L"MaxTasks", std::to_wstring(m_maxConcurrentTasks).c_str(), iniPath.c_str());
     WritePrivateProfileStringW(L"Bridge", L"Port", std::to_wstring(m_bridgePort).c_str(), iniPath.c_str());
     WritePrivateProfileStringW(L"General", L"StartMinimized", m_startMinimized ? L"1" : L"0", iniPath.c_str());
+    WritePrivateProfileStringW(L"General", L"AutoCloseDownloadWindow", m_autoCloseDownloadWindow ? L"1" : L"0", iniPath.c_str());
     WritePrivateProfileStringW(L"DPI", L"Enabled", m_dpiBypassEnabled ? L"1" : L"0", iniPath.c_str());
     WritePrivateProfileStringW(L"DPI", L"Mode", std::to_wstring(m_dpiBypassMode).c_str(), iniPath.c_str());
 

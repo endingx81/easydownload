@@ -4,6 +4,7 @@
 #include "../resource.h"
 #include "../core/DownloadTask.h"
 #include "../core/DownloadManager.h"
+#include "../core/Settings.h"
 #include <commctrl.h>
 #include <shellapi.h>
 #include <map>
@@ -121,7 +122,10 @@ INT_PTR CALLBACK DownloadProgressDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM
         EnableWindow(GetDlgItem(hDlg, IDC_BTN_PROG_OPEN_FOLDER), FALSE);
 
         // Checkbox: Close dialog on completion
-        CheckDlgButton(hDlg, IDC_CHK_CLOSE_WHEN_DONE, s_autoCloseOnComplete ? BST_CHECKED : BST_UNCHECKED);
+        // 설정 "다운로드 완료 시 다운로드창 자동닫기"가 켜져 있으면 체크박스를 체크된 상태로 적용.
+        // 꺼져 있으면 이전 창에서 쓴 값(세션 기억)을 그대로 쓴다.
+        bool closeChecked = Settings::Instance().GetAutoCloseDownloadWindow() || s_autoCloseOnComplete;
+        CheckDlgButton(hDlg, IDC_CHK_CLOSE_WHEN_DONE, closeChecked ? BST_CHECKED : BST_UNCHECKED);
 
         // Update timer (100ms)
         SetTimer(hDlg, 1, 100, NULL);

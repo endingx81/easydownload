@@ -118,11 +118,12 @@ BEGIN
     EDITTEXT        IDC_EDT_DEFAULT_DIR, 22, 44, 234, 14, ES_AUTOHSCROLL
     PUSHBUTTON      "폴더 변경...", IDC_BTN_DIR_BROWSE, 260, 44, 60, 14
     
-    GROUPBOX        "통합 및 자동 시작 옵션", IDC_GRP_TAB0_2, 14, 76, 312, 54
+    GROUPBOX        "통합 및 자동 시작 옵션", IDC_GRP_TAB0_2, 14, 76, 312, 72
     CONTROL         "Windows 시작 시 자동 실행 (작업 스케줄러 등록)", IDC_CHK_AUTO_START, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 22, 92, 220, 10
     CONTROL         "시스템 트레이로 최소화하여 시작", IDC_CHK_STARTUP_MINIMIZED, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 22, 110, 220, 10
+    CONTROL         "다운로드 완료 시 다운로드창 자동닫기", IDC_CHK_AUTO_CLOSE_WINDOW, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 22, 128, 220, 10
     
-    LTEXT           "* 기본 저장 폴더는 브라우저 다운로드 및 일반 파일 저장의 기본 위치로 사용됩니다.", IDC_LBL_TAB0_DESC, 18, 142, 304, 20
+    LTEXT           "* 기본 저장 폴더는 브라우저 다운로드 및 일반 파일 저장의 기본 위치로 사용됩니다.", IDC_LBL_TAB0_DESC, 18, 156, 304, 20
 
     // --- Tab 1: Category Rules ---
     GROUPBOX        "파일 형식별 전용 저장 폴더 및 확장자 지정", IDC_GRP_TAB1_1, 14, 28, 312, 158
@@ -245,8 +246,8 @@ END
 
 // Version Information
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     1,6,5,0
-PRODUCTVERSION  1,6,5,0
+FILEVERSION     1,8,1,0
+PRODUCTVERSION  1,8,1,0
 FILEFLAGSMASK   0x3fL
 FILEFLAGS       0x0L
 FILEOS          VOS_NT_WINDOWS32
@@ -259,12 +260,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "ai-open.kr"
             VALUE "FileDescription", "EasyDownload"
-            VALUE "FileVersion", "1.6.5.0"
+            VALUE "FileVersion", "1.8.1.0"
             VALUE "InternalName", "easydownload.exe"
             VALUE "LegalCopyright", "Copyright (C) 2026 ai-open.kr. All rights reserved."
             VALUE "OriginalFilename", "easydownload.exe"
             VALUE "ProductName", "EasyDownload"
-            VALUE "ProductVersion", "1.6.5.0"
+            VALUE "ProductVersion", "1.8.1.0"
         END
     END
     BLOCK "VarFileInfo"

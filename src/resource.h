@@ -79,6 +79,7 @@
 #define IDC_LBL_CHROME_DOH_STATUS       3218
 #define IDC_BTN_CHROME_DOH_TOGGLE       3219
 #define IDC_TAB_SETTINGS                3220
+#define IDC_CHK_AUTO_CLOSE_WINDOW       3221
 #define IDC_CMB_INTERNET_SPEED          3222
 
 // Settings Tab Static & Groupbox Controls

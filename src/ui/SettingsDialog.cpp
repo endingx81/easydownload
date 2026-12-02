@@ -15,6 +15,7 @@ static int s_currentCatIndex = 0;
 static const int s_tab0Controls[] = {
     IDC_GRP_TAB0_1, IDC_EDT_DEFAULT_DIR, IDC_BTN_DIR_BROWSE,
     IDC_GRP_TAB0_2, IDC_CHK_AUTO_START, IDC_CHK_STARTUP_MINIMIZED,
+    IDC_CHK_AUTO_CLOSE_WINDOW,
     IDC_LBL_TAB0_DESC
 };
 
@@ -127,6 +128,7 @@ INT_PTR CALLBACK SettingsDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM wParam,
         SetDlgItemTextW(hDlg, IDC_EDT_DEFAULT_DIR, s.GetDefaultDownloadDir().c_str());
         CheckDlgButton(hDlg, IDC_CHK_AUTO_START, s.GetAutoStartWithWindows() ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_STARTUP_MINIMIZED, s.GetStartMinimized() ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, IDC_CHK_AUTO_CLOSE_WINDOW, s.GetAutoCloseDownloadWindow() ? BST_CHECKED : BST_UNCHECKED);
 
         // 3. Tab 1: Category Rules (2nd tab)
         s_tempCategories = s.GetCategoryRules();
@@ -282,6 +284,7 @@ INT_PTR CALLBACK SettingsDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM wParam,
 
             s.SetAutoStartWithWindows(IsDlgButtonChecked(hDlg, IDC_CHK_AUTO_START) == BST_CHECKED);
             s.SetStartMinimized(IsDlgButtonChecked(hDlg, IDC_CHK_STARTUP_MINIMIZED) == BST_CHECKED);
+            s.SetAutoCloseDownloadWindow(IsDlgButtonChecked(hDlg, IDC_CHK_AUTO_CLOSE_WINDOW) == BST_CHECKED);
 
             bool dpiEnabled = (IsDlgButtonChecked(hDlg, IDC_CHK_DPI_AUTO_START) == BST_CHECKED);
             int dpiMode = (int)SendDlgItemMessage(hDlg, IDC_CMB_DPI_MODE, CB_GETCURSEL, 0, 0);

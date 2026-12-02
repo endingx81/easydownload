@@ -7,6 +7,7 @@
 #include "Settings.h"
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <shellapi.h>
 #include <winioctl.h>
 #include <ctime>
 #include <sstream>
@@ -15,6 +16,21 @@
 #include <algorithm>
 
 namespace EasyDownload {
+
+// Diagnostic log: same file as HttpEngine/LinkExtractor (%TEMP%\easydownload-debug.log).
+// Logs the CAUSE (Cloudflare block, HTTP status, resolve outcome), not just the request URL.
+static void DebugLogTask(const std::wstring& tag, const std::wstring& url) {
+    WCHAR tmpPath[MAX_PATH] = { 0 };
+    GetTempPathW(MAX_PATH, tmpPath);
+    std::wstring logPath = std::wstring(tmpPath) + L"easydownload-debug.log";
+    std::wofstream out(logPath, std::ios::app);
+    if (!out) return;
+    SYSTEMTIME st = { 0 };
+    GetLocalTime(&st);
+    out << L"[" << st.wHour << L":" << st.wMinute << L":" << st.wSecond << L"] "
+        << tag << L" url=" << url << L"\n";
+    out.flush();
+}
 
 static bool IsBinaryArchiveFile(const std::wstring& filename) {
     if (filename.length() < 4) return false;
@@ -183,6 +199,20 @@ int DownloadTask::GetNumParts() const {
 std::wstring DownloadTask::GetStatusString() const {
     switch (m_status) {
     case TaskStatus::Queued: return L"대기 중";
+    case TaskStatus::Waiting: {
+        // "대기 중 (카운트다운 45초 남음)" / "대기 중 (쿨다운 1분 5초 남음)"
+        int rem = m_waitRemainingSec.load();
+        std::wstring kindStr = (m_waitKind.load() == WaitKind::Cooldown) ? L"쿨다운" : L"카운트다운";
+        std::wstring timeStr;
+        if (rem >= 60) {
+            int m = rem / 60, sec = rem % 60;
+            timeStr = std::to_wstring(m) + L"분";
+            if (sec > 0) timeStr += L" " + std::to_wstring(sec) + L"초";
+        } else {
+            timeStr = std::to_wstring(rem) + L"초";
+        }
+        return L"대기 중 (" + kindStr + L" " + timeStr + L" 남음)";
+    }
     case TaskStatus::Connecting: return L"연결 중...";
     case TaskStatus::Downloading: return L"다운로드 중";
     case TaskStatus::Paused: return L"중단됨";
@@ -206,6 +236,10 @@ std::vector<ChunkProgress> DownloadTask::GetChunksProgress() {
 }
 
 void DownloadTask::SaveResumeState() {
+    // 리스트에서 삭제되는 중이면 이어받기 상태 파일을 만들지 않는다.
+    // (DeleteTask가 Cancel()을 부르는데 Cancel()이 SaveResumeState()를 호출해서
+    //  삭제만 해도 .egpart 파일이 새로 생기던 문제. 다운로드 중 생성된 것은 별개.)
+    if (m_suppressResumeSave.load()) return;
     std::wstring partFile = m_savePath + L".egpart";
     std::ofstream out(partFile, std::ios::binary | std::ios::trunc);
     if (!out) return;
@@ -819,12 +853,24 @@ void DownloadTask::WorkerLoop() {
             ExtractedLink fresh;
             fresh.originalUrl = orig;
             fresh.filename = m_filename;
-            if (LinkExtractor::ResolveLink(fresh, m_abortFlag)) {
+            auto onWait = [this](int remainingSec, const std::wstring& kind) {
+                SetWaitProgress(remainingSec, kind == L"쿨다운" ? WaitKind::Cooldown : WaitKind::Countdown);
+            };
+            bool resolved = LinkExtractor::ResolveLink(fresh, m_abortFlag, onWait);
+            ClearWait();
+            if (resolved) {
                 if (!fresh.directUrl.empty()) {
                     std::lock_guard<std::mutex> lk(m_metaMutex);
                     m_url = fresh.directUrl;
                     if (!fresh.filename.empty() && HttpEngine::IsGenericFilename(m_filename)) {
                         m_filename = fresh.filename;
+                        // ALSO update m_savePath: the file is created from m_savePath
+                        // (CreateFileW in the head callback). Changing m_filename
+                        // alone leaves the file as download.bin.
+                        WCHAR dir[MAX_PATH] = { 0 };
+                        wcscpy_s(dir, m_savePath.c_str());
+                        PathRemoveFileSpecW(dir);
+                        m_savePath = std::wstring(dir) + L"\\" + m_filename;
                     }
                 }
             }
@@ -905,6 +951,16 @@ void DownloadTask::WorkerLoop() {
                 if (isHtml && isBinary && headInfo.contentLength < 10 * 1024 * 1024) {
                     std::lock_guard<std::mutex> lk(m_metaMutex);
                     m_errorMessage = L"웹페이지 또는 인간 확인(Cloudflare) 차단 페이지 감지 (더블클릭하여 브라우저에서 인증 필요)";
+
+                    DebugLogTask(L"Cloudflare-BLOCKED single-stream", m_url);
+                    // Human-help: open the blocked page in the browser so the user can
+                    // complete the check, then send it back via the Chrome extension (cookies).
+                    {
+                        HINSTANCE hInst = ShellExecuteW(NULL, L"open", m_url.c_str(), NULL, NULL, SW_SHOWNORMAL);
+                        if ((INT_PTR)hInst <= 32) {
+                            DebugLogTask(L"Cloudflare-BLOCKED browser-open-FAILED", m_url);
+                        }
+                    }
                     return INVALID_HANDLE_VALUE;
                 }
 
@@ -1027,7 +1083,12 @@ void DownloadTask::WorkerLoop() {
             ExtractedLink retryLink;
             retryLink.originalUrl = orig;
             retryLink.filename = m_filename;
-            if (LinkExtractor::ResolveLink(retryLink, m_abortFlag) && !retryLink.directUrl.empty()) {
+            auto onWaitRetry = [this](int remainingSec, const std::wstring& kind) {
+                SetWaitProgress(remainingSec, kind == L"쿨다운" ? WaitKind::Cooldown : WaitKind::Countdown);
+            };
+            bool retryResolved = LinkExtractor::ResolveLink(retryLink, m_abortFlag, onWaitRetry);
+            ClearWait();
+            if (retryResolved && !retryLink.directUrl.empty()) {
                 {
                     std::lock_guard<std::mutex> lk(m_metaMutex);
                     m_url = retryLink.directUrl;
@@ -1076,6 +1137,15 @@ void DownloadTask::WorkerLoop() {
         {
             std::lock_guard<std::mutex> lk(m_metaMutex);
             m_errorMessage = L"웹페이지 또는 인간 확인(Cloudflare) 차단 페이지 감지 (더블클릭하여 브라우저에서 인증 필요)";
+        }
+
+        DebugLogTask(L"Cloudflare-BLOCKED multi-part", m_url);
+        // Human-help: open the blocked page in the browser so the user can complete the check.
+        {
+            HINSTANCE hInst = ShellExecuteW(NULL, L"open", m_url.c_str(), NULL, NULL, SW_SHOWNORMAL);
+            if ((INT_PTR)hInst <= 32) {
+                DebugLogTask(L"Cloudflare-BLOCKED browser-open-FAILED", m_url);
+            }
         }
         if (m_onStatusChanged) m_onStatusChanged(this);
         return;

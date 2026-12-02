@@ -2,9 +2,27 @@
 #include "HttpEngine.h"
 #include <regex>
 #include <sstream>
+#include <fstream>
 #include <winhttp.h>
+#include <thread>
+#include <chrono>
 
 namespace EasyDownload {
+
+// [DEBUG] Resolve 진입 로그 (임시)
+static void DebugLogLink(const std::wstring& tag, const std::wstring& url) {
+    WCHAR tmpPath[MAX_PATH] = { 0 };
+    GetTempPathW(MAX_PATH, tmpPath);
+    std::wstring logPath = std::wstring(tmpPath) + L"easydownload-debug.log";
+    std::wofstream out(logPath, std::ios::app);
+    if (!out) return;
+    SYSTEMTIME st = { 0 };
+    GetLocalTime(&st);
+    out << L"[" << st.wHour << L":" << st.wMinute << L":" << st.wSecond << L"] "
+        << tag << L" url=" << url << L"\n";
+    out.flush();
+}
+
 
 static const WCHAR* DEFAULT_USER_AGENT = L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -512,8 +530,10 @@ bool LinkExtractor::Resolve1Fichier(
     std::wstring& outDirectUrl,
     std::wstring& outFilename,
     int64_t& outFileSize,
-    std::atomic<bool>& abortFlag
+    std::atomic<bool>& abortFlag,
+    std::function<void(int, const std::wstring&)> onWait
 ) {
+    DebugLogLink(L"Resolve1Fichier", fUrl);
     // 직링(a-XX.1fichier.com/c...)이 이미 들어온 경우: 1회용 토큰이라 사전 조회(GET/POST)를 하면 안 된다.
     // 여기서 GET 한 번이면 토큰이 타서 실제 다운로드가 410 Gone으로 실패한다.
     // 직링을 그대로 반환하고, 파일명/크기는 다운로드 때 응답 헤더(Content-Disposition/Content-Length)에서 가져온다.
@@ -524,10 +544,23 @@ bool LinkExtractor::Resolve1Fichier(
         return true;
     }
 
-    // 1. Initial GET to retrieve page, filename, filesize, and establish session
+    // 1. Initial GET to retrieve page, filename, filesize, and establish session.
+    // Capture the response cookies: 1fichier ties its free-download countdown to
+    // the session cookie, so the POST must send the same cookies back.
+    std::wstring pageCookies;
     std::string html;
-    if (!HttpEngine::DownloadBuffer(fUrl, L"https://nswvault.com/", L"", html, abortFlag)) {
+    if (!HttpEngine::DownloadBuffer(fUrl, L"https://nswvault.com/", L"", html, abortFlag, L"", nullptr, &pageCookies)) {
+        DebugLogLink(L"Resolve1Fichier GET-FAILED", fUrl);
         return false;
+    }
+
+    // Log if the fetched file page is a Cloudflare challenge (bot block).
+    // Without this the log only shows the request URL and the cause stays invisible.
+    if (html.find("Cloudflare") != std::string::npos ||
+        html.find("cf-challenge") != std::string::npos ||
+        html.find("turnstile") != std::string::npos ||
+        html.find("Attention Required") != std::string::npos) {
+        DebugLogLink(L"Resolve1Fichier CLOUDFLARE-BLOCKED", fUrl);
     }
 
     // Extract filename from <span class="tier-name">([^<]+)</span>
@@ -541,6 +574,35 @@ bool LinkExtractor::Resolve1Fichier(
             MultiByteToWideChar(CP_UTF8, 0, rawName.data(), (int)rawName.size(), &outFilename[0], sz);
             outFilename = HttpEngine::SanitizeFilename(outFilename);
         }
+    }
+
+    // Fallback: filename from <title> (1fichier file pages put the filename in the
+    // title, e.g. "myfile.zip - 1fichier.com"). tier-name has stopped matching the
+    // current page HTML, so without this the file saves as download.bin.
+    if (outFilename.empty()) {
+        std::regex titleRegex(R"(<title>\s*([^<]+?)\s*(?:-\s*1fichier\.com)?\s*</title>)", std::regex_constants::icase);
+        std::smatch mTitle;
+        if (std::regex_search(html, mTitle, titleRegex)) {
+            std::string rawTitle = mTitle[1].str();
+            // Skip the generic homepage title (no file on that page).
+            if (rawTitle.find("Cloud Storage") == std::string::npos &&
+                rawTitle.find("1fichier.com") == std::string::npos) {
+                int sz = MultiByteToWideChar(CP_UTF8, 0, rawTitle.data(), (int)rawTitle.size(), NULL, 0);
+                if (sz > 0) {
+                    outFilename.assign(sz, 0);
+                    MultiByteToWideChar(CP_UTF8, 0, rawTitle.data(), (int)rawTitle.size(), &outFilename[0], sz);
+                    outFilename = HttpEngine::SanitizeFilename(outFilename);
+                }
+            }
+        }
+    }
+
+    // Log the extracted filename (empty = extraction failed; the file will fall back
+    // to download.bin). This makes the cause visible in easydownload-debug.log.
+    if (!outFilename.empty()) {
+        DebugLogLink(L"Resolve1Fichier FILENAME", outFilename);
+    } else {
+        DebugLogLink(L"Resolve1Fichier FILENAME-EMPTY", fUrl);
     }
 
     // Extract size from <span class="tier-feat">([^<]+)</span>
@@ -563,125 +625,83 @@ bool LinkExtractor::Resolve1Fichier(
         } catch (...) {}
     }
 
-    // 2. Send POST with submit=Free download to trigger direct link generation
-    URL_COMPONENTS urlComp = { 0 };
-    urlComp.dwStructSize = sizeof(urlComp);
-    urlComp.dwHostNameLength = (DWORD)-1;
-    urlComp.dwUrlPathLength = (DWORD)-1;
-    urlComp.dwExtraInfoLength = (DWORD)-1;
-
-    if (!WinHttpCrackUrl(fUrl.c_str(), (DWORD)fUrl.length(), 0, &urlComp)) {
-        return false;
-    }
-
-    std::wstring host(urlComp.lpszHostName, urlComp.dwHostNameLength);
-    std::wstring path = (urlComp.lpszUrlPath && urlComp.dwUrlPathLength > 0)
-        ? std::wstring(urlComp.lpszUrlPath, urlComp.dwUrlPathLength)
-        : L"/";
-    if (urlComp.lpszExtraInfo && urlComp.dwExtraInfoLength > 0) {
-        path += std::wstring(urlComp.lpszExtraInfo, urlComp.dwExtraInfoLength);
-    }
-
-    HINTERNET hSession = WinHttpOpen(
-        DEFAULT_USER_AGENT,
-        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-        WINHTTP_NO_PROXY_NAME,
-        WINHTTP_NO_PROXY_BYPASS,
-        0
-    );
-    if (!hSession) return false;
-    WinHttpSetTimeouts(hSession, 8000, 10000, 10000, 20000);
-
-    HINTERNET hConnect = WinHttpConnect(hSession, host.c_str(), urlComp.nPort, 0);
-    if (!hConnect) {
-        WinHttpCloseHandle(hSession);
-        return false;
-    }
-
-    DWORD flags = (urlComp.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-    HINTERNET hRequest = WinHttpOpenRequest(
-        hConnect,
-        L"POST",
-        path.c_str(),
-        NULL,
-        fUrl.c_str(),
-        WINHTTP_DEFAULT_ACCEPT_TYPES,
-        flags
-    );
-
-    if (!hRequest) {
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
-        return false;
-    }
-
-    if (flags & WINHTTP_FLAG_SECURE) {
-        DWORD secFlags = SECURITY_FLAG_IGNORE_UNKNOWN_CA |
-                         SECURITY_FLAG_IGNORE_CERT_DATE_INVALID |
-                         SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
-                         SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
-        WinHttpSetOption(hRequest, WINHTTP_OPTION_SECURITY_FLAGS, &secFlags, sizeof(secFlags));
-    }
-
-    std::wstring headers = L"Content-Type: application/x-www-form-urlencoded\r\nReferer: " + fUrl + L"\r\n";
-    std::string postData = "submit=Free+download&dl_no_ssl=on";
-
-    BOOL bSend = WinHttpSendRequest(
-        hRequest,
-        headers.c_str(),
-        (DWORD)headers.length(),
-        (LPVOID)postData.data(),
-        (DWORD)postData.size(),
-        (DWORD)postData.size(),
-        0
-    );
-
-    std::string postHtml;
-    if (bSend && WinHttpReceiveResponse(hRequest, NULL)) {
-        DWORD dwSize = 0;
-        do {
-            if (abortFlag.load()) break;
-            dwSize = 0;
-            if (!WinHttpQueryDataAvailable(hRequest, &dwSize) || dwSize == 0) break;
-            std::vector<char> buf(dwSize);
-            DWORD dwRead = 0;
-            if (WinHttpReadData(hRequest, buf.data(), dwSize, &dwRead) && dwRead > 0) {
-                postHtml.append(buf.data(), dwRead);
-            }
-        } while (dwSize > 0);
-    }
-
-    WinHttpCloseHandle(hRequest);
-    WinHttpCloseHandle(hConnect);
-    WinHttpCloseHandle(hSession);
-
-    // Search for direct download link: e.g. https://a-XX.1fichier.com/cXXXXX
-    std::regex directRegex(R"((https?://a-[0-9]+\.1fichier\.com/[a-zA-Z0-9_-]+))", std::regex_constants::icase);
-    std::smatch mDirect;
-    if (std::regex_search(postHtml, mDirect, directRegex)) {
-        std::string rawLink = mDirect[1].str();
-        int sz = MultiByteToWideChar(CP_UTF8, 0, rawLink.data(), (int)rawLink.size(), NULL, 0);
-        if (sz > 0) {
-            outDirectUrl.assign(sz, 0);
-            MultiByteToWideChar(CP_UTF8, 0, rawLink.data(), (int)rawLink.size(), &outDirectUrl[0], sz);
-
-            // CRITICAL: Do NOT query outDirectUrl with QueryUrlInfo!
-            // 1fichier free-tier direct links are strict one-time access tokens.
-            // Any prior HEAD/GET probe burns the token immediately, resulting in 410 Gone on actual download!
-            return true;
+    // 1fichier free tier shows a countdown (var ct = 60;) before the "Free download"
+    // button becomes active. POSTing before the countdown ends returns a page with
+    // no direct link (FAILED-no-direct-link). Wait it out like a browser would.
+    {
+        std::regex ctRegex(R"(var\s+ct\s*=\s*([0-9]+)\s*;)", std::regex_constants::icase);
+        std::smatch mCt;
+        if (std::regex_search(html, mCt, ctRegex)) {
+            try {
+                int waitSec = std::stoi(mCt[1].str());
+                if (waitSec > 0 && waitSec <= 300) {
+                    DebugLogLink(L"Resolve1Fichier WAIT-TIMER", std::to_wstring(waitSec) + L"s");
+                    for (int i = 0; i < waitSec; ++i) {
+                        if (abortFlag.load()) return false;
+                        if (onWait) onWait(waitSec - i, L"카운트다운");
+                        std::this_thread::sleep_for(std::chrono::seconds(1));
+                    }
+                }
+            } catch (...) {}
         }
     }
 
-    // Check if 1Fichier free tier imposed a waiting time / cooldown
+    // 2. Send POST with submit=Free download to trigger direct link generation.
+    // Use HttpEngine::PostBuffer with the GET session cookies: the countdown is tied
+    // to that session, so a cookie-less POST starts a fresh session whose countdown
+    // never elapsed (FAILED-no-direct-link even after waiting).
+    // 1fichier free tier also imposes a cooldown ("wait N minutes") between free
+    // downloads from the same IP. When the POST returns that, WAIT it out here and
+    // re-POST instead of giving up and opening the browser for a manual click.
+    std::regex directRegex(R"((https?://[a-z]-[0-9]+\.1fichier\.com/[a-zA-Z0-9_-]+))", std::regex_constants::icase);
     std::regex waitRegex(R"(wait\s+([0-9]+)\s*minutes)", std::regex_constants::icase);
-    std::smatch mWait;
-    if (std::regex_search(postHtml, mWait, waitRegex) || std::regex_search(html, mWait, waitRegex)) {
-        try {
-            outDirectUrl = L"WAIT:" + std::to_wstring(std::stoi(mWait[1].str()));
-        } catch (...) {}
-        return false;
+    std::string postData = "submit=Free+download&dl_no_ssl=on";
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        std::string postHtml;
+        if (!HttpEngine::PostBuffer(fUrl, fUrl, pageCookies, postData, L"application/x-www-form-urlencoded", postHtml, abortFlag)) {
+            DebugLogLink(L"Resolve1Fichier POST-FAILED", fUrl);
+            return false;
+        }
+
+        // Search for direct download link: e.g. https://a-XX.1fichier.com/cXXXXX
+        std::smatch mDirect;
+        if (std::regex_search(postHtml, mDirect, directRegex)) {
+            std::string rawLink = mDirect[1].str();
+            int sz = MultiByteToWideChar(CP_UTF8, 0, rawLink.data(), (int)rawLink.size(), NULL, 0);
+            if (sz > 0) {
+                outDirectUrl.assign(sz, 0);
+                MultiByteToWideChar(CP_UTF8, 0, rawLink.data(), (int)rawLink.size(), &outDirectUrl[0], sz);
+
+                // CRITICAL: Do NOT query outDirectUrl with QueryUrlInfo!
+                // 1fichier free-tier direct links are strict one-time access tokens.
+                // Any prior HEAD/GET probe burns the token immediately, resulting in 410 Gone on actual download!
+                DebugLogLink(L"Resolve1Fichier DIRECT-LINK-FOUND", outDirectUrl);
+                return true;
+            }
+        }
+
+        // Cooldown: "wait N minutes" between free downloads. Sleep it out
+        // (abort-aware, capped at 10 min per wait) and re-POST.
+        std::smatch mWait;
+        if (std::regex_search(postHtml, mWait, waitRegex) || std::regex_search(html, mWait, waitRegex)) {
+            int waitMin = 0;
+            try { waitMin = std::stoi(mWait[1].str()); } catch (...) {}
+            if (waitMin <= 0) waitMin = 1;
+            if (waitMin > 10) waitMin = 10;
+            DebugLogLink(L"Resolve1Fichier WAIT-COOLDOWN", std::to_wstring(waitMin) + L"min, retrying");
+            int totalWaitSec = waitMin * 60;
+            for (int i = 0; i < totalWaitSec; ++i) {
+                if (abortFlag.load()) return false;
+                if (onWait) onWait(totalWaitSec - i, L"쿨다운");
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
+            continue;
+        }
+
+        break;
     }
 
+    DebugLogLink(L"Resolve1Fichier FAILED-no-direct-link", fUrl);
     return false;
 }
 
@@ -724,7 +744,9 @@ bool LinkExtractor::ResolveMegaup(
     return true;
 }
 
-bool LinkExtractor::ResolveLink(ExtractedLink& link, std::atomic<bool>& abortFlag) {
+bool LinkExtractor::ResolveLink(ExtractedLink& link, std::atomic<bool>& abortFlag,
+    std::function<void(int, const std::wstring&)> onWait) {
+    DebugLogLink(L"ResolveLink", link.originalUrl);
     link.status = LinkStatus::Resolving;
     link.statusMessage = L"분석 중...";
 
@@ -778,7 +800,7 @@ bool LinkExtractor::ResolveLink(ExtractedLink& link, std::atomic<bool>& abortFla
         std::wstring directUrl;
         std::wstring filename;
         int64_t fileSize = 0;
-        if (Resolve1Fichier(targetUrl, directUrl, filename, fileSize, abortFlag)) {
+        if (Resolve1Fichier(targetUrl, directUrl, filename, fileSize, abortFlag, onWait)) {
             link.directUrl = directUrl;
             if (!filename.empty()) link.filename = filename;
             if (fileSize > 0) link.fileSize = fileSize;
