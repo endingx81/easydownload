@@ -1163,3 +1163,12 @@ AI 에이전트(당신)가 개발 중 **실제로 저질렀던 치명적인 실�
 - **수정**: (1) `DownloadTask`에 `m_startMutex` 추가, `Start()` 전체를 락으로 보호. (2) `Start()` 진입 시 `Downloading` 또는 `Connecting`이면 즉시 반환 (중복 시작 차단). (3) 소멸자 `~DownloadTask()`에 자기 스레드 join 방지 가드 추가 (`WaitForExit()`와 동일 조건). 참고: `CheckQueue()`는 `Start()` 전에 상태를 `Connecting`으로 바꾸므로 같은 작업에 대한 재귀 호출은 없음 (데드락 없음).
 - **빌드**: EasyDownload.exe 995,328 bytes, v1.8.4.0, 오류 0개. Setup `EasyDownload_v1.8.4_Setup.exe` 27,670,961 bytes + `EasyDownload_v1.8.4_Setup.zip` 27,423,753 bytes (프로젝트 폴더 + `~/workspace/` 복사본, v1.8.3 파일 삭제). GitHub 릴리즈 v1.8.4 배포 완료 (커밋 1ceed30, 태그 v1.8.4, 릴리즈 id 465678537, 에셋 2개).
 - **PENDING USER TEST**: v1.8.4 설치 후 70개 파일 전체 선택(Ctrl+A) + 삭제 → 크래시 없이 삭제되는지 확인. 만약 또 터지면 %LOCALAPPDATA%\CrashDumps에 생긴 덤프 파일로 정확한 위치 분석 예정 (덤프 수집은 v1.8.3 작업 때 설정 완료).
+
+
+## v1.8.5 filecrypt 파일명에 호스트/용량 붙는 문제 수정 (2026-12-02)
+- **⭐ 파일명 오염 (사용자 보고)**: filecrypt 컨테이너(43개 파일) 다운로드 후 파일명이 `Game.part01.rarfilekeeper.net5.00 GB`처럼 됨. 파일명 뒤에 호스트(filekeeper.net) + 용량(5.00 GB)이 그대로 붙음.
+- **원인**: `EmbeddedBrowser::OnContainerLoaded()`의 링크 추출 JS가 파일명을 행 텍스트(`row.textContent`)에서 가져옴. filecrypt 페이지의 행 텍스트는 파일명+호스트+용량이 공백 없이 이어붙은 형태라 (예: `Game.part01.rarfilekeeper.net5.00 GB`) 그대로 파일명이 됨. `DownloadStarting`에서 이 displayName을 우선 사용(`m_pendingName`)하고, 메인 창의 `SanitizeFilename`은 불법 문자만 제거해서 뒤의 쓰레기를 못 자름.
+- **수정**: 링크 추출 JS에 정규식 추가 — 이름에서 알려진 확장자까지만 남김 (`/^(.*?\.(?:tar\.gz|tar\.bz2|tar\.xz|tar\.zst|...|rar|zip|7z|...|001|...|010))/i`). 복합 확장자(tar.gz 등)는 alternation 앞쪽에 배치해서 잘리지 않게 함. Node.js로 검증: `Game.part01.rarfilekeeper.net5.00 GB` -> `Game.part01.rar`, `archive.tar.gzfilekeeper.net1.00 GB` -> `archive.tar.gz`, `Launcher.rar155.57 MB` -> `Launcher.rar`, 확장자 없는 이름(`Download`)은 그대로 둠.
+- **빌드**: EasyDownload.exe 996,352 bytes, v1.8.5.0, 오류 0개. Setup `EasyDownload_v1.8.5_Setup.exe` 27,711,749 bytes + `EasyDownload_v1.8.5_Setup.zip` 27,463,626 bytes (프로젝트 폴더 + `~/workspace/` 복사본, v1.8.4 파일 삭제). GitHub 릴리즈 v1.8.5 배포 완료 (커밋 1222bdf, 태그 v1.8.5, 릴리즈 id 465686191, 에셋 2개).
+- **주의**: 이미 받은 43개 파일의 잘못된 이름은 이 수정으로 안 고쳐짐 (이미 저장된 파일). 사용자가 직접 지우거나, Muse가 일괄 이름 바꾸기 스크립트로 정리 가능 (다운로드 폴더 위치 필요).
+- **PENDING USER TEST**: v1.8.5 설치 후 filecrypt 컨테이너 다운로드 → 파일명이 `Game.part01.rar`처럼 깨끗하게 나오는지 확인.
