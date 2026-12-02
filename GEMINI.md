@@ -1155,3 +1155,11 @@ AI 에이전트(당신)가 개발 중 **실제로 저질렀던 치명적인 실�
 - **빌드**: EasyDownload.exe 994,816 bytes, v1.8.3.0, 오류 0개. Setup `EasyDownload_v1.8.3_Setup.exe` 27,733,109 bytes + `EasyDownload_v1.8.3_Setup.zip` 27,486,825 bytes (프로젝트 폴더 + `~/workspace/` 복사본, v1.8.2 파일 삭제). GitHub 릴리즈 v1.8.3 배포 완료 (커밋 5abf655, 태그 v1.8.3, 릴리즈 id 465671464, 에셋 2개).
 - **⚠️ 미해결 — v1.8.2 삭제 시 크래시 (0xc0000409)**: 사용자가 Ctrl+A+Delete 후 크래시 보고. 윈도우 이벤트 로그 확인: easydownload.exe v1.8.2.0, 예외 코드 0xc0000409 (STATUS_STACK_BUFFER_OVERRUN), 오프셋 0x946f1, 2026-12-02 09:55:28. WER 보고서에는 스택 트레이스/덤프 없음. **대응**: 크래시 덤프 수집 설정 완료 (`HKLM\...\LocalDumps\easydownload.exe`, DumpFolder=%LOCALAPPDATA%\CrashDumps, DumpCount=5, DumpType=2). 다음 크래시 시 덤프로 정확한 위치 확인 예정. PENDING: 사용자가 삭제할 때 어떤 항목(다운로드 중인지, 몇 개, 진행 창이 열려 있었는지)인지 확인 필요.
 - **PENDING USER TEST**: v1.8.3 설치 후 설정에서 확장자 추가하고 저장 → 버벅임 없이 바로 저장되는지 확인.
+
+
+## v1.8.4 대량 삭제 시 크래시 수정 (2026-12-02)
+- **⭐ 삭제 시 크래시 (사용자 보고, 0xc0000409)**: 70여 개 파일을 Ctrl+A로 전체 선택 후 삭제하면 프로그램이 뻗음. 다운로드 중인 것은 없었음. 윈도우 이벤트 로그: easydownload.exe v1.8.2.0, 예외 코드 0xc0000409 (STATUS_STACK_BUFFER_OVERRUN), 오프셋 0x946f1, 2026-12-02 09:55:28. WER 보고서에 스택 트레이스/덤프 없음.
+- **원인 (코드 분석)**: `DownloadTask::Start()`가 스레드 안전하지 않음. 삭제 시 항목마다 분리 스레드가 `Cancel()` -> `m_onStatusChanged` -> `CheckQueue()`를 동시에 부르고, 대기 중(Queued)인 작업이 있으면 여러 스레드가 같은 작업에 `Start()`를 동시에 호출. `m_mainThread`를 두 번 만들면 첫 번째 joinable 스레드 객체가 소멸되면서 `std::terminate()` -> abort -> 크래시(0xc0000409). `m_status`는 atomic이지만 검사가 `Downloading`만 보고 `Connecting`은 안 막아서 두 번째 호출도 진행됨.
+- **수정**: (1) `DownloadTask`에 `m_startMutex` 추가, `Start()` 전체를 락으로 보호. (2) `Start()` 진입 시 `Downloading` 또는 `Connecting`이면 즉시 반환 (중복 시작 차단). (3) 소멸자 `~DownloadTask()`에 자기 스레드 join 방지 가드 추가 (`WaitForExit()`와 동일 조건). 참고: `CheckQueue()`는 `Start()` 전에 상태를 `Connecting`으로 바꾸므로 같은 작업에 대한 재귀 호출은 없음 (데드락 없음).
+- **빌드**: EasyDownload.exe 995,328 bytes, v1.8.4.0, 오류 0개. Setup `EasyDownload_v1.8.4_Setup.exe` 27,670,961 bytes + `EasyDownload_v1.8.4_Setup.zip` 27,423,753 bytes (프로젝트 폴더 + `~/workspace/` 복사본, v1.8.3 파일 삭제). GitHub 릴리즈 v1.8.4 배포 완료 (커밋 1ceed30, 태그 v1.8.4, 릴리즈 id 465678537, 에셋 2개).
+- **PENDING USER TEST**: v1.8.4 설치 후 70개 파일 전체 선택(Ctrl+A) + 삭제 → 크래시 없이 삭제되는지 확인. 만약 또 터지면 %LOCALAPPDATA%\CrashDumps에 생긴 덤프 파일로 정확한 위치 분석 예정 (덤프 수집은 v1.8.3 작업 때 설정 완료).
