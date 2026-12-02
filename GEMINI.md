@@ -826,6 +826,8 @@ AI 에이전트(당신)가 개발 중 **실제로 저질렀던 치명적인 실�
   1. 링크 추출기(`LinkExtractor::ResolveMegaup`)에서 `download.megaup.net`과 같이 Turnstile 게이트가 존재하는 호스트를 감지하면 링크 상태를 `LinkStatus::NeedsHumanVerification`으로 지정하고 `⚠️ 인간 확인 필요 (더블클릭하여 브라우저 열기)`로 명확히 표시할 것.
   2. 일괄 추출 리스트뷰 및 메인 다운로드 리스트뷰에서 해당 항목을 더블클릭(`NM_DBLCLK`)하거나 우클릭 메뉴를 선택하면, 기본 브라우저(`ShellExecuteW`)로 해당 랜딩 페이지를 즉시 열어줄 것.
   3. 사용자가 브라우저에서 챌린지를 클릭하여 정당하게 통과하고 다운로드 버튼을 누르면, 백그라운드에 상주하는 EasyDownload 크롬 확장 프로그램이 브라우저 쿠키와 함께 해당 직링크를 자동 가로채서 EasyDownload 메인 창으로 즉시 전달(In-place Intercept)하여 6 GB 파일이 안전하게 다운로드되도록 완결할 것.
+  4. **다운로드 중 Cloudflare 차단이 감지되면 브라우저를 자동으로 열고, 확장프로그램 쿠키로 실패 작업을 재사용할 것 (2026-12-01)**:
+     - `DownloadTask`에서 바이너리 대신 HTML(차단 페이지)이 오면 `Cloudflare-BLOCKED`로 로그에 남기고 `ShellExecuteW`로 해당 URL을 기본 브라우저에 즉시 열 것 (사용자가 더블클릭할 때까지 기다리지 말 것). 사용자가 브라우저에서 인간 확인을 완료한 뒤 크롬 확장프로그램 버튼을 누르면, 확장프로그램이 직링+쿠키를 프로그램에 보내고, 프로그램은 같은 URL의 Cloudflare 실패 작업을 찾아 쿠키를 갱신해 그 작업을 재시도(`Resume()`)할 것 — 새 작업을 중복 생성하지 말 것 (`MainWindow::WM_EXT_DOWNLOAD`에서 `SetCookies()`로 갱신). 프로그램 혼자서는 Cloudflare Turnstile을 풀 수 없으므로, 사람(브라우저 인증) + 확장프로그램(쿠키 전달) 조합이 정식 경로임.
 
 ---
 
@@ -874,6 +876,10 @@ AI 에이전트(당신)가 개발 중 **실제로 저질렀던 치명적인 실�
   5. **직링 자체가 입력으로 들어온 경우 `Resolve1Fichier` 조기 반환 (2026-12-01, v1.6.5)**:
      - **실제 실수**: 사용자가 파일 페이지가 아니라 이미 발급된 직링(`a-XX.1fichier.com/c...`)을 그대로 붙여넣으면, `Resolve1Fichier`가 이를 파일 페이지로 오인해 첫 단계에서 `DownloadBuffer` GET으로 조회해버려 1회용 토큰이 그 자리에서 탔다. 이후 본체 다운로드 GET은 410 Gone으로 실패했다. 크롬은 한 번만 GET해서 되는데 프로그램만 두 번 접속한 셈이었다.
      - **방지 원칙**: `Resolve1Fichier` 진입 즉시 입력 URL이 직링(`1fichier.com/c` 포함)이면 GET/POST를 일절 하지 않고 직링을 그대로 `outDirectUrl`로 반환할 것. 파일명/크기는 다운로드 때 응답 헤더(`Content-Disposition`/`Content-Length`)에서 가져온다. 또한 직링 다운로드 시 Referer가 비어 있으면 `https://1fichier.com/`을 기본 Referer로 보내, Referer 없이 GET해 차단/HTML 오류 페이지가 와서 토큰이 타는 것을 막을 것.
+
+  6. **진단 로그는 요청 URL만 찍지 말고 원인(상태 코드·Cloudflare 감지·Resolve 결과)까지 찍을 것 (2026-12-01)**:
+     - **실제 실수**: 1fichier 410 진단용 로그가 `DownloadDirectStream/QueryUrlInfo/DownloadBuffer` 진입 시 URL만 기록하고 실제 HTTP 상태 코드와 응답 내용을 안 찍었다. 그래서 파일 페이지 다운로드가 실패했을 때 로그만 보고는 원인을 못 찾았다 — 프로그램이 이미 `Cloudflare 차단 페이지 감지`라고 에러 메시지에 써뒀는데도 로그에는 안 보여서 헤맸다.
+     - **방지 규칙**: 진단 로그는 원인을 찍을 것. (a) `QueryUrlInfo/DownloadDirectStream/DownloadBuffer`는 응답을 받은 뒤 실제 HTTP 상태 코드를 로그에 남길 것 (진입 시 status=0만 찍지 말 것). (b) `Resolve1Fichier`는 직링 발견/대기(WAIT)/실패(직링 없음) 결과를 로그에 남길 것. (c) 파일 페이지 HTML에 Cloudflare 마커(`Cloudflare`, `cf-challenge`, `turnstile`)가 있으면 `CLOUDFLARE-BLOCKED`로 로그에 남길 것. (d) `DownloadTask`에서 Cloudflare 차단 페이지를 감지하면 `Cloudflare-BLOCKED`로 로그에 남길 것. 로그는 사용자가 직접 유지하라고 한 기능이므로, 다음 릴리즈에도 유지할 것 (임시 테스트용으로 빼지 말 것).
 
 ---
 
@@ -995,3 +1001,142 @@ AI 에이전트(당신)가 개발 중 **실제로 저질렀던 치명적인 실�
   2. 스크립트 수정 완료 후에는 빌드 산출물 폴더(`bin/Release/extension/`)로의 동기화 복사를 자동 완결하여 인스톨러 및 포터블 패키지에 구버전이나 결함 코드가 남지 않도록 보장할 것.
 
 
+
+
+---
+
+### 1fichier 파일 페이지 붙여넣기 시 파일명이 download.bin으로 저장되는 문제 (2026-12-02, v1.6.6)
+- **실제 문제/실수**:
+  1. 사용자가 파일 페이지 URL(`1fichier.com/?...`)을 붙여넣는데도 파일이 `download.bin`으로 저장됨. 처음엔 직링(`a-XX.1fichier.com/c...`)을 붙여넣은 줄 알고 잘못 짚음 — **사용자 말(파일 페이지 붙여넣기)을 먼저 믿고 로그로 확인할 것**.
+  2. 로그 확인 결과: 18:44에 파일 페이지 GET status=200, DIRECT-LINK-FOUND까지 성공했는데 파일명만 download.bin. 즉 페이지 fetch는 되는데 파일명 추출이 실패한 것.
+  3. 원인: 파일명 추출이 `<span class="tier-name">` 정규식 하나에만 의존하는데, 현재 1fichier 페이지 HTML에는 tier-name이 더 이상 매칭되지 않음. 추출 실패 시 outFilename이 빈 채로 남고, 다운로드 시 Content-Disposition도 없으면 download.bin으로 굳어짐.
+  4. 부수 실수: 버전 올릴 때 PowerShell `Get-Content | Set-Content -NoNewline`으로 .rc를 다시 써서 한글 문자열이 깨지고 RC2104 빌드 에러 발생. **.rc 같은 인코딩 민감 파일은 PowerShell 텍스트 파이프로 다시 쓰지 말 것. 바이트 단위 Python replace로 ASCII 부분만 교체할 것.**
+- **수정 (v1.6.6)**:
+  1. `LinkExtractor::Resolve1Fichier`에 `<title>` 폴백 추가: tier-name이 비어있으면 `<title>파일명 - 1fichier.com</title>`에서 파일명 추출 (일반 홈페이지 타이틀 "Cloud Storage"는 제외). 추출 결과를 `DebugLogLink("Resolve1Fichier FILENAME" / "FILENAME-EMPTY")`로 로그에 남겨 원인 확인 가능하게 함.
+  2. `HttpEngine::DownloadDirectStream`의 Content-Disposition 읽기를 512자 고정 버퍼 → two-pass 동적 할당으로 교체 (긴 파일명이 잘리던 문제).
+- **방지 원칙**:
+  1. 외부 사이트(1fichier 등) HTML 파싱은 단일 패턴에 의존하지 말고 폴백을 둘 것. 페이지 구조는 예고 없이 바뀜.
+  2. 파일명 추출 실패 시 로그에 원인을 남길 것 (추출 성공/실패를 DebugLog로 기록).
+  3. .rc 파일 버전 변경은 바이트 단위 교체로 할 것 (PowerShell Set-Content 금지).
+
+
+---
+
+### 1fichier 무료 다운로드 대기 타이머 미대기로 직링 생성 실패 (2026-12-02, v1.6.7)
+- **실제 문제/실수**:
+  1. v1.6.6 테스트에서 새 파일(`007 - RACING.pkg`) 다운로드 실패. 로그: 파일명은 제대로 추출됨 (`FILENAME url=007 - RACING.pkg` — tier-name 동작) 그러나 `FAILED-no-direct-link` 후 `Cloudflare-BLOCKED`.
+  2. 원인: 1fichier 무료 다운로드는 페이지에 `var ct = 60;` 카운트다운이 있고, 60초가 지나야 "Free download" 버튼이 활성화됨. 프로그램이 GET 직후 바로 POST해서 직링이 안 나옴. 브라우저는 사람이 60초를 기다리니까 되던 것.
+  3. 부수: 브라우저 자동 열기(`ShellExecuteW`)가 조용히 실패해도 로그에 안 남음 — 반환값을 검사 안 했음.
+- **수정 (v1.6.7)**:
+  1. `LinkExtractor::Resolve1Fichier`에서 POST 전에 `var ct = N;`을 읽어 N초 대기 (abort 가능, 최대 300초, `WAIT-TIMER` 로그). 대기 후 POST하면 직링이 나옴.
+  2. `DownloadTask`의 `ShellExecuteW` 두 곳에 반환값(<=32) 검사 + `browser-open-FAILED` 로그 추가.
+- **방지 원칙**:
+  1. 외부 사이트의 "기다림" (카운트다운, 타이머)은 브라우저 동작을 그대로 따라할 것. 즉시 POST하면 안 됨.
+  2. `ShellExecuteW` 같은 외부 호출은 반환값을 검사하고 실패를 로그에 남길 것.
+
+## v1.6.8 실수 기록 (2026-12-02)
+- **증상**: v1.6.7에서 60초 대기(`WAIT-TIMER 60s`)가 동작했는데도 `FAILED-no-direct-link`로 실패.
+- **원인**: 카운트다운은 세션 쿠키에 묶여 있는데, GET(`DownloadBuffer`)과 POST(별도 WinHttp 세션)가 쿠키를 공유 안 함. POST는 쿠키 없이 새 세션으로 가서 서버가 "아직 안 기다린 세션"으로 보고 직링을 안 줌.
+- **수정**: (1) `HttpEngine::DownloadBuffer`에 `outCookies` 파라미터 추가 — 응답의 Set-Cookie를 `name=value; ...` 형태로 반환. (2) `Resolve1Fichier`에서 GET 쿠키를 받아 `HttpEngine::PostBuffer`로 POST (기존 raw WinHttp POST 블록을 PostBuffer 호출로 교체).
+- **빌드 실수**: GET 교체 시 if문 본문이 중복으로 남아 C2059 105개 에러. 라인 슬라이스 교체 시 본문까지 포함되는지 확인할 것 (중괄호 개수 대조).
+- **방지 원칙**:
+  1. 외부 사이트 흐름을 흉내낼 때는 대기 타이머와 세션 쿠키를 함께 옮길 것. 둘 중 하나만으로는 안 됨.
+  2. 라인 슬라이스 교체 시 교체 대상 문의 본문(body)까지 포함되는지 확인하고, 빌드 전 중괄호 개수를 대조할 것.
+
+## v1.7.0 filecrypt 컨테이너 지원 (2026-12-02)
+- **기능**: filecrypt.cc 컨테이너 URL을 붙여넣으면 안의 여러 파일(43개, 208.77GB)을 순서대로 다운로드. 순차 다운로드 (dependsOnId 체인).
+- **핵심 제약 (검증됨)**: filecrypt.cc는 브라우저가 아닌 클라이언트를 Cloudflare 403으로 막음. VM은 물론 PC에서 curl로 가져와도 403. 그래서 프로그램은 컨테이너를 직접 못 읽고, 브라우저+확장 프로그램을 통해서만 가능.
+- **흐름**: (1) `OnNewDownload`에서 `filecrypt.cc/Container/` 감지 → 다운로드 태스크를 만들지 않고 `#easydownload` 해시를 붙여 브라우저로 열기. (2) 확장 프로그램 content.js가 컨테이너 페이지에서 `/Link/...` 43개 + 파일명 + 크기 추출 → background.js로 전송. (3) background.js가 `/Link/...`를 백그라운드 탭으로 하나씩 열어 filekeeper.net으로 이동. (4) content.js가 filekeeper.net/download에서 5초 카운트다운 후 "Free download" 버튼 자동 클릭. (5) 기존 다운로드 인터셉터가 브라우저 다운로드를 가로채서 실제 URL을 EasyDownload로 전송 (group 태그 포함). (6) EasyDownload가 같은 group의 태스크를 dependsOnId로 엮어 순차 다운로드.
+- **주의점**:
+  - `/Link/...` URL은 주소창 직접 입력 시 404. 컨테이너 페이지에서 클릭해야만 filekeeper.net으로 넘어감 (referer/JS 기반).
+  - filekeeper.net의 "Free download" 버튼은 href가 없음. 정적 URL 추출 불가 — 버튼 클릭 후 브라우저가 시작하는 다운로드 요청을 가로채야 함.
+  - 파일명 옆 "filekeeper.net" 링크는 가짜 (공통 호스트 주소). 실제 링크는 각 행의 "Download" 버튼 href (`/Link/XXXX.html`).
+  - 43개 × (탭 열기 + 5초 대기)라 링크 해석에만 3~4분 소요. 순차라 시간 걸림.
+  - 확장 프로그램 변경 후 Chrome에서 확장 프로그램을 다시 로드해야 새 content.js/background.js가 적용됨.
+- **변경 파일**: `src/core/LocalServer.h/.cpp` (DownloadRequest.group), `src/ui/MainWindow.h/.cpp` (m_groupLastTaskId 체인 + OnNewDownload filecrypt 감지), `extension/content.js` (컨테이너 추출 + filekeeper 자동 클릭), `extension/background.js` (filecrypt 큐 + group 태깅), `extension/manifest.json` (1.7.0), `src/easydownload.rc` (1.7.0.0).
+- **빌드**: EasyDownload.exe 943,616 bytes, v1.7.0.0, 오류 0개. Setup 27,439,576 bytes.
+- **미검증**: "Free download" 클릭 후 실제 다운로드 URL 형태 (GET인지 POST인지). POST면 기존 인터셉터가 우회(BYPASS)하므로 EasyDownload로 안 넘어올 수 있음. 테스트 시 확인 필요.
+
+## v1.7.1 (2026-12-02) - 1fichier 직링 호스트 접두사 + 광고 팝업 2차 차단
+
+### 실수/원인
+- **1fichier 직링 정규식이 `a-`만 허용해서 POST가 직링을 받아왔는데도 못 찾음**: v1.6.8(쿠키 공유) 이후에도 `FAILED-no-direct-link`가 계속됨. curl로 직접 재현해 보니 POST 응답(HTTP 200, 8,402 bytes)에 직링이 **있었음** — `http://o-7.1fichier.com/c1288276383` ("Start your download" 버튼). 정규식 `a-[0-9]+\.1fichier\.com`은 `o-7`을 매칭 못 함. **교훈: 직링 호스트 접두사를 하드코딩하지 말 것. 1fichier는 a-/o- 등 여러 접두사를 쓴다.**
+- **1fichier GET 응답에 Set-Cookie가 아예 없음** (curl로 헤더 전수 확인: nginx, no-cache, CSP 등만 있고 Set-Cookie 0개). 카운트다운은 순수 클라이언트 JS(`var ct`, `ctt()`)이고 서버는 IP+시간으로 추적하는 것으로 보임. v1.6.8 쿠키 공유는 해가 없지만 유지해도 무방 (쿠키가 없으면 빈 문자열로 POST).
+- **광고 팝업이 파일마다 반복됨**: v1.7.1(확장)에서는 filekeeper 페이지의 `window.open`만 차단했는데, 팝업은 filecrypt 컨테이너 페이지에서 `/Link/`를 열 때도 뜸. 그래서 파일 43개마다 광고창+다운로드창이 뜸.
+
+### 수정
+- `LinkExtractor.cpp`: 직링 정규식 `a-[0-9]+` → `[a-z]-[0-9]+` (o-7 등 모든 단일 문자 접두사 허용).
+- `content.js`: filecrypt 컨테이너 페이지에도 `window.open` 차단 추가 (filekeeper/filecrypt URL과 진짜 파일 확장자만 허용).
+- `background.js`: 팝업 탭을 `onCreated`에서 1초 후 즉시 닫도록 변경 (기존: advance/finish 때만 닫음 — 다운로드가 안 넘어오면 팝업이 쌓임).
+- 버전: exe 1.7.1.0, 확장 1.7.2.
+
+### 빌드
+- EasyDownload.exe 943,616 bytes, v1.7.1.0, 오류 0개. Setup `EasyDownload_v1.7.1_Setup.exe` 27,399,602 bytes.
+
+### 미검증
+- filekeeper "Free download" 클릭 후 다운로드가 GET인지 POST인지 **확인 중** (브라우저 태스크로 클릭 테스트 진행). POST면 기존 인터셉터가 우회하므로 EasyDownload로 안 넘어옴 — 이게 filecrypt 다운로드가 안 되는 원인일 가능성 높음.
+- **확장 프로그램은 PC에 3곳**: `extension\`(소스) + `bin\Release\extension\` + `C:\Program Files\EasyDownload\extension\` (Chrome이 실제로 로드하는 곳). **세 곳 모두 동기화할 것.** v1.7.1에서 설치 위치를 빼먹어 새로고침해도 버전이 안 올라감 (사용자가 로드 위치를 직접 알려줌). 또, 첫 scp에서 background.js가 설치 위치에 제대로 안 들어간 적 있음 — **복사 후 findstr로 내용까지 확인할 것** (Select-String은 인코딩 문제로 빈 결과 낼 수 있음).
+
+## v1.7.2 (2026-12-02) - JIT resolve 시 파일명만 바꾸고 저장 경로를 안 바꾼 버그
+
+### 실수/원인
+- **1fichier 다운로드가 완료됐는데 파일명이 `download.bin`으로 남음**: 로그는 `FILENAME url=007 - RACING.pkg` + `DIRECT-LINK-FOUND(o-7)` + `DownloadDirectStream 200`까지 정상이었는데, 저장된 파일명이 원래 파일명으로 안 바뀜. **원인**: `DownloadTask.cpp` JIT resolve 블록(라인 ~843)이 `m_filename = fresh.filename`만 하고 `m_savePath`를 안 고침. 파일은 `CreateFileW(m_savePath)`로 만드는데, `m_savePath`는 태스크 생성 시 `download.bin`으로 정해져 있었음. 헤드 콜백(라인 ~942)은 `m_savePath`도 같이 고치지만, 그때는 이미 `m_filename`이 `007 - RACING.pkg`(generic 아님)라 조건이 안 맞아서 스킵됨. **교훈: 파일명을 바꾸는 곳은 `m_savePath`도 함께 바꿀 것. 파일 생성은 `m_savePath` 기준이다.**
+- **filekeeper 파일 1개가 사용자 클릭 없이 다운로드됨**: 확장 프로그램 content.js가 filekeeper 페이지에서 "Free download"를 자동 클릭하고 인터셉터가 EasyDownload로 넘긴 것 (설계된 동작). 브라우저 태스크에서는 버튼 클릭이 무반응으로 보였으나, 실제 사용자 크롬에서는 자동 클릭이 동작해 1개 파일이 넘어옴.
+
+### 수정
+- `DownloadTask.cpp` JIT resolve 블록: `m_filename` 변경 시 `m_savePath`도 `dir + "\" + m_filename`으로 함께 갱신.
+- 버전: exe 1.7.2.0 (확장은 1.7.2 유지).
+
+### 빌드
+- EasyDownload.exe 944,128 bytes, v1.7.2.0, 오류 0개. Setup `EasyDownload_v1.7.2_Setup.exe` 27,407,909 bytes.
+
+### 미검증
+- v1.7.2 설치 후 1fichier 파일 페이지 다시 다운로드 → `007 - RACING.pkg` 이름으로 저장되는지 확인 필요.
+
+## v1.7.3 (2026-12-02) — 1fichier 무료 다운로드 쿨다운 자동 대기
+- **⭐ 1fichier 쿨다운 자동 대기 (v1.7.3)**: 사용자가 02:44에 받은 파일을 03:00에 다시 붙여넣자 프로그램이 60초 대기 후 카운트다운 있는 웹페이지를 브라우저로 띄움 (사용자: "내가 직접 다운로드 버튼 누르라는거야?").
+- **원인**: 1fichier 무료 다운로드는 같은 IP에서 연속 다운로드 시 `wait N minutes` 쿨다운을 부과함. 이번 로그: `[3:0:49] Resolve1Fichier WAIT url=WAIT:1` (1분 쿨다운). 프로그램이 쿨다운을 감지하고 `WAIT:1`을 반환만 하고 즉시 포기 → 파일 페이지 URL로 DownloadDirectStream 시도 → Cloudflare-BLOCKED → 브라우저 오픈 (수동 클릭 유도). **버튼 클릭이 필요한 게 아니라 프로그램이 쿨다운을 안 기다린 것이 원인.**
+- **수정**: `Resolve1Fichier` POST 부분을 최대 3회 루프로 변경. 쿨다운 감지 시 N분(최대 10분) 중단 가능하게 대기한 뒤 POST를 다시 보내 직링 재시도. 직링이 나오면 정상 진행. 브라우저를 열지 않음.
+- **교훈: 외부 사이트가 "기다리라"고 할 때는 기다렸다가 재시도할 것 — 포기하고 브라우저로 넘기면 사용자가 직접 클릭해야 하는 것처럼 보임.**
+- **빌드**: EasyDownload.exe 944,640 bytes, v1.7.3.0, 오류 0개. **Setup**: `EasyDownload_v1.7.3_Setup.exe` 27,388,844 bytes.
+- PENDING USER TEST: v1.7.3 설치 후 1fichier 파일 페이지 다시 다운로드 → 60초 대기 + 1분 쿨다운 자동 대기 후 `007 - RACING.pkg` 이름으로 저장되는지 확인. 브라우저가 안 떠야 함.
+
+## v1.7.4 (2026-12-02) — 대기 시간 표시 (사용자 요청)
+- **⭐ 대기 시간 표시 (v1.7.4, 사용자 요청)**: 1fichier 카운트다운/쿨다운 대기 중 프로그램이 멈춘 것처럼 보여서 사용자가 "남은 시간을 표시해줘야 멈춘건지 기다리는건지 얼마나 기다려야할지 아니까 표시해줘" 요청.
+- **수정**: (1) `TaskStatus::Waiting` + `WaitKind`(Countdown/Cooldown) 추가. (2) `DownloadTask::SetWaitProgress(remainingSec, kind)` / `ClearWait()` — 대기 중 상태를 Waiting으로, 끝나면 Connecting으로 복귀. (3) `GetStatusString()`이 Waiting일 때 `대기 중 (카운트다운 45초 남음)` / `대기 중 (쿨다운 1분 5초 남음)` 형태로 표시 (60초 이상은 분+초). (4) `LinkExtractor::ResolveLink`/`Resolve1Fichier`에 `onWait(remainingSec, kind)` 콜백 추가 — 카운트다운 루프와 쿨다운 루프에서 매초 호출. (5) DownloadTask의 JIT resolve와 재시도 resolve 두 곳에서 콜백 연결 + resolve 끝나면 ClearWait. 목록은 250ms마다 갱신되므로 남은 시간이 초 단위로 줄어드는 게 보임.
+- **빌드**: EasyDownload.exe 949,248 bytes, v1.7.4.0, 오류 0개. **Setup**: `EasyDownload_v1.7.4_Setup.exe` 27,420,402 bytes.
+- PENDING USER TEST: v1.7.4 설치 후 1fichier 다운로드 → 상태 열에 `대기 중 (카운트다운 45초 남음)` → `대기 중 (쿨다운 1분 남음)`이 초 단위로 줄어드는지, 끝나면 다운로드가 시작되는지 확인.
+
+## v1.7.3 확장 (2026-12-02) — filecrypt 탭 닫으면 전체 중단
+- **⭐ filecrypt 탭 닫으면 전체 중단 (확장 v1.7.3, 사용자 요청)**: 사용자가 filekeeper 창을 닫았는데도 확장 프로그램이 계속 다음 /Link/를 띄움 (사용자: "아왜 계속 다음 다운로드 링크 띄우는거야 창도 닫았는데? 확장프로그램에서 하는건가?"). **원인**: filecrypt 90초 안전 타이머가 탭 닫힘을 몰라서 계속 `filecryptAdvance()`를 호출해 다음 링크를 열었음. `chrome.tabs.onRemoved` 리스너는 `tabVideos`만 지우고 filecrypt 흐름을 안 멈췄음.
+- **수정**: `background.js`의 `onRemoved` 리스너에 filecrypt 중단 추가 — 닫힌 탭이 현재 filecrypt 탭(`filecryptState.tabId`)이면 `filecryptFinish("user closed the filekeeper tab")`로 전체 컨테이너 실행 중단 (타이머 해제 + 팝업 닫기). 확장 프로그램이 직접 닫는 경우(`filecryptAdvance`/`filecryptFinish`는 `tabId`를 null로 먼저 지움)는 트리거 안 됨.
+- **확장 버전 1.7.3** (manifest 1.7.2 → 1.7.3). 세 곳 모두 동기화 + findstr 확인. chrome://extensions에서 다시 로드 필요.
+- **미해결**: filecrypt 컨테이너의 filekeeper 다운로드가 시작되지 않는 문제 — 브라우저 태스크가 사용자 크롬 탭을 못 봐서 ("This window has no open tabs") 버튼 상태를 직접 확인 못 함. 사용자가 filekeeper 페이지에서 "Free download" 버튼을 직접 눌렀을 때 크롬 다운로드가 시작되는지 확인 필요.
+
+## v1.7.4 확장 (2026-12-02) — filecrypt 백그라운드 탭에서 카운트다운이 안 돌아감 (진짜 원인)
+- **⭐ filecrypt 다운로드가 시작 안 되는 진짜 원인 (확장 v1.7.4)**: 사용자가 filekeeper 페이지 HTML 전체를 붙여넣음 ("이런 디자인이야"). 분석 결과: filekeeper 카운트다운은 `requestAnimationFrame(step)`으로 돌아감. **rAF는 백그라운드 탭에서 절대 호출 안 됨.** 확장 프로그램이 /Link/를 백그라운드 탭(`active: false`)으로 열었기 때문에 카운트다운이 5에서 멈추고, `showDownloadButton()`이 호출 안 돼서 "Free download" 버튼 자체가 생성 안 됨. content.js가 클릭할 버튼이 없었음. 90초 타이머만 다음 링크로 넘어감. 사용자가 직접 누르면 되는 이유: 포그라운드 탭에서는 rAF가 돌아서 버튼이 생기고, 클릭하면 POST(op=download2) → 리다이렉트 → GET → 인터셉터가 EasyDownload로 넘김. (POST 자체는 인터셉터가 우회하지만 뒤의 리다이렉트 GET이 잡힘.)
+- **수정**: `filecryptOpenNext()`에서 `chrome.tabs.create({url, active: false})` → `active: true`. 탭이 보여야 카운트다운이 돌아감. 43개 파일이 하나씩 포그라운드로 뜨는 대신 다운로드가 실제로 됨 (다운로드가 넘어가면 탭 닫고 다음 파일로).
+- **확장 버전 1.7.4** (manifest 1.7.3 → 1.7.4). 세 곳 모두 동기화 + findstr 확인. chrome://extensions에서 다시 로드 필요.
+- PENDING USER TEST: 확장 1.7.4 로드 후 컨테이너 URL 다시 붙여넣기 → 각 파일 탭이 포그라운드로 뜨면서 카운트다운 → "Free download" 자동 클릭 → EasyDownload로 43개가 순서대로 넘어가는지 확인.
+
+## v1.7.5 확장 (2026-12-02) — filekeeper 자동 클릭 대기 시간 30초 → 120초
+- **⭐ 자동 클릭 대기 120초 (확장 v1.7.5)**: 사용자가 공유한 part01 탭을 직접 보니 카운트다운이 끝나고 "Free download" 버튼이 떠 있는데도 클릭이 안 됨. **원인**: content.js가 버튼을 30초만 기다리고 포기함. 그런데 백그라운드 탭에서는 rAF가 멈춰서 카운트다운이 안 끝나고, 탭을 포그라운드로 가져온 뒤에야 버튼이 생기는데 그때는 이미 30초가 지나서 content.js가 감시를 끊은 뒤였음. 90초 타이머만 다음 링크로 넘어가서 01, 02, 03을 다운로드도 안 하고 닫아버리고 04를 연 상태였음.
+- **수정**: content.js 폴링을 30회(30초) → 120회(120초)로 연장. filecrypt 90초 타임아웃보다 길어서 탭이 살아있는 동안은 계속 버튼을 노림. 포그라운드 탭 수정(1.7.4)과 함께 동작하면 버튼이 5초 만에 생겨서 바로 클릭됨.
+- **확장 버전 1.7.5**. 세 곳 동기화 + findstr 확인. Setup도 확장 1.7.5 포함하도록 다시 패키징 (27,420,982 bytes). chrome://extensions에서 다시 로드 필요.
+- **중요**: 지금 돌아가는 01→04 진행은 구버전 확장으로 돌고 있어서 계속 실패함. 확장을 1.7.5로 다시 로드하면 현재 실행이 멈추고 새 코드가 적용됨. 그 뒤 컨테이너 URL을 다시 붙여넣어야 43개가 처음부터 제대로 돌아감.
+
+## v1.8.0 내장 브라우저 WebView2 (2026-12-02) — filecrypt를 프로그램 안에서 처리
+- **⭐ 내장 브라우저 (WebView2) 도입 (v1.8.0)**: 사용자가 "프로그램안에 브라우저 넣으라고 했잔 필요하면" 지시. filecrypt.cc가 Cloudflare 403으로 비브라우저 클라이언트를 막기 때문에 프로그램이 컨테이너를 직접 못 읽고, 크롬 확장 방식은 백그라운드 탭 rAF 멈춤 + 30초 포기 + 90초 폭주 문제가 있었음. **해결**: Microsoft Edge WebView2(실제 Chromium)를 프로그램 안에 내장. WebView2 Runtime은 PC에 이미 설치됨 (132.0.2957.140). SDK는 NuGet Microsoft.Web.WebView2 1.0.3240.44에서 추출 (tools\webview2\include\ + tools\webview2\x64\WebView2Loader.dll/.lib). vcxproj에 include/lib 경로 + WebView2Loader.dll.lib 추가, PostBuild에서 WebView2Loader.dll을 bin\Release로 복사.
+- **새 파일 src\core\EmbeddedBrowser.h/.cpp**: "EasyDownload 브라우저" 팝업 창에 WebView2를 띄움. 컨테이너 URL → JS로 /Link/ 43개 추출 → 각 /Link/로 이동 (filekeeper.net/download로 리다이렉트) → 1초 폴링으로 "Free download" 버튼 클릭 (rAF가 실제 브라우저 창이라 동작함) → DownloadStarting 이벤트에서 다운로드 URL + 쿠키(CookieManager)를 받아 WM_EXT_DOWNLOAD로 메인 윈도우에 전달 (기존 확장 경로와 동일한 처리, 그룹 체인 유지). 완료 시 창 닫고 알림.
+- **빌드 교훈**: (1) `std::function` 쓰려면 `<functional>` include 필요. (2) **DownloadStarting은 ICoreWebView2_4, CookieManager는 ICoreWebView2_2에 있음** (기본 ICoreWebView2에 없음) — QueryInterface(ComPtr::As)로 가져올 것. 처음 빌드에서 9개 에러 남.
+- **MainWindow 변경**: OnNewDownload에서 filecrypt 컨테이너 URL이면 외부 크롬 ShellExecute 대신 `EmbeddedBrowser::Instance().StartContainer(m_hWnd, url)` 호출.
+- **빌드**: EasyDownload.exe 994,304 bytes, v1.8.0.0, 오류 0개. Setup `EasyDownload_v1.8.0_Setup.exe` 27,798,146 bytes (+ `~/workspace/` 복사본). WebView2Loader.dll 159,320 bytes가 bin\Release에 포함됨.
+- **PENDING USER TEST**: v1.8.0 설치 후 컨테이너 URL 붙여넣기 → 프로그램 안에 브라우저 창이 뜨고, 43개가 순서대로 EasyDownload로 넘어가는지, 크롬 확장 없이 되는지 확인. (확장은 이제 filecrypt에 안 쓰임. 단, 기존 다운로드 인터셉터 확장은 1fichier/일반 다운로드용으로 여전히 유효.)
+
+
+## v1.8.1 리스트 삭제 시 .egpart 생성 방지 + 다운로드창 자동닫기 설정 (2026-12-02)
+- **⭐ 리스트 삭제 시 .egpart 파일이 새로 생기던 문제 (사용자 보고)**: 메인창 다운로드 리스트에서 항목을 지우면 폴더에 `.egpart` 파일이 생김. **원인**: `DownloadManager::DeleteTask`가 백그라운드 스레드에서 `target->Cancel()`을 부르는데, `DownloadTask::Cancel()`이 `SaveResumeState()`를 호출해서 이어받기 상태 파일을 새로 만들어버림. `deleteFileOnDisk=false`로 지우면(리스트에서만 삭제) 그 파일이 안 지워지고 남음. 다운로드 중에 만들어진 .egpart와는 별개로, 삭제 동작 자체가 새 파일을 만드는 게 문제였음.
+- **수정**: `DownloadTask`에 `m_suppressResumeSave` 플래그 + `SuppressResumeSave()` 추가. `SaveResumeState()` 시작 부분에서 플래그가 켜져 있으면 즉시 리턴. `DeleteTask`에서 `Cancel()` 전에 `SuppressResumeSave()` 호출. 워커 스레드 안의 SaveResumeState 호출(중단/일시정지 경로)도 같은 플래그로 막혀서 삭제 시에는 어떤 경로로도 .egpart가 새로 안 생김. 이미 다운로드 중에 만들어진 .egpart는 그대로 둠 (이어받기/복구용).
+- **⭐ 설정에 '다운로드 완료 시 다운로드창 자동닫기' 추가 (사용자 요청)**: Settings에 `AutoCloseDownloadWindow` (기본값 off, config.ini General 섹션에 저장) 추가. 설정 대화상자 일반 탭에 체크박스 추가 (그룹박스 높이 54→72, 설명문 아래로 이동). 체크하면 각 다운로드 진행 창의 '완료 시 닫기' 체크박스가 체크된 상태로 뜸 (`DownloadProgressDialog` 초기화 시 설정값 반영, 꺼져 있으면 이전 창에서 쓴 값 유지).
+- **빌드**: EasyDownload.exe 994,816 bytes, v1.8.1.0, 오류 0개. Setup `EasyDownload_v1.8.1_Setup.exe` 27,756,865 bytes (+ `~/workspace/` 복사본).
+- **PENDING USER TEST**: v1.8.1 설치 후 (1) 다운로드 리스트에서 항목 삭제 → 폴더에 .egpart 파일이 새로 안 생기는지, (2) 설정에서 '다운로드 완료 시 다운로드창 자동닫기' 체크 → 새 다운로드 창의 체크박스가 체크된 상태로 뜨는지, 완료 시 창이 자동으로 닫히는지 확인.

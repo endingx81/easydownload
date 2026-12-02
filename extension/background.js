@@ -2,6 +2,118 @@ const BRIDGE_URL = "http://127.0.0.1:18989";
 const tabVideos = new Map(); // tabId -> Array of detected videos
 const recentDownloads = new Map(); // url -> timestamp
 
+// ---------------------------------------------------------------
+// Filecrypt container sequential download
+// The content script extracts the /Link/... URLs from a filecrypt.cc
+// container page. We open one link at a time in a background tab; the
+// filekeeper.net page counts down 5s and the content script clicks
+// "Free download". The resulting browser download is intercepted by
+// handleDownloadIntercept below, tagged with the container group, and
+// forwarded to EasyDownload, which chains same-group tasks via
+// dependsOnId so the whole container downloads one file at a time.
+// NOTE: filecrypt.cc blocks non-browser clients (Cloudflare 403 even
+// from the PC), so the container can only be read through the browser.
+// ---------------------------------------------------------------
+const filecryptState = {
+  active: false,
+  containerId: "",
+  group: "",
+  links: [],        // [{url, filename, size}]
+  index: 0,
+  tabId: null,
+  timer: null,
+  popups: []        // tab ids opened by the filecrypt tab (ad popups)
+};
+
+function filecryptGroupFor(containerId) {
+  return "filecrypt:" + containerId;
+}
+
+function filecryptClearTimer() {
+  if (filecryptState.timer) { clearTimeout(filecryptState.timer); filecryptState.timer = null; }
+}
+
+function filecryptClosePopups() {
+  const popups = filecryptState.popups || [];
+  filecryptState.popups = [];
+  for (const pid of popups) {
+    chrome.tabs.remove(pid).catch(() => {});
+  }
+}
+
+function filecryptFinish(reason) {
+  filecryptClearTimer();
+  filecryptClosePopups();
+  const tabId = filecryptState.tabId;
+  console.log("[EasyDownload] Filecrypt done:", reason, "group:", filecryptState.group);
+  filecryptState.active = false;
+  filecryptState.containerId = "";
+  filecryptState.group = "";
+  filecryptState.links = [];
+  filecryptState.index = 0;
+  filecryptState.tabId = null;
+  if (tabId) chrome.tabs.remove(tabId).catch(() => {});
+}
+
+async function filecryptOpenNext() {
+  filecryptClearTimer();
+  if (!filecryptState.active) return;
+  if (filecryptState.index >= filecryptState.links.length) {
+    filecryptFinish("all links resolved");
+    return;
+  }
+  const link = filecryptState.links[filecryptState.index];
+  try {
+    // MUST open in the foreground (active: true). The filekeeper countdown
+    // is driven by requestAnimationFrame, which never fires in a background
+    // tab -- so the countdown never finishes, the "Free download" button is
+    // never created, and the content script has nothing to click. A manual
+    // click in a foreground tab works (POST -> redirect -> GET, intercepted
+    // by handleDownloadIntercept), so the tab has to be visible for the
+    // same flow to run automatically.
+    const tab = await chrome.tabs.create({ url: link.url, active: true });
+    filecryptState.tabId = tab.id;
+    console.log("[EasyDownload] Filecrypt", (filecryptState.index + 1) + "/" + filecryptState.links.length, "opened:", link.url);
+    // Safety net: if no download is intercepted within 90s (button missing,
+    // page changed, ...), skip to the next link instead of stalling forever.
+    filecryptState.timer = setTimeout(() => {
+      console.warn("[EasyDownload] Filecrypt timeout, skipping link:", link.url);
+      filecryptAdvance();
+    }, 90000);
+  } catch (e) {
+    console.error("[EasyDownload] Filecrypt tab open failed:", e);
+    filecryptAdvance();
+  }
+}
+
+function filecryptAdvance() {
+  if (!filecryptState.active) return;
+  filecryptClearTimer();
+  filecryptClosePopups();
+  const tabId = filecryptState.tabId;
+  filecryptState.tabId = null;
+  filecryptState.index++;
+  if (tabId) chrome.tabs.remove(tabId).catch(() => {});
+  filecryptOpenNext();
+}
+
+function filecryptStart(containerId, links) {
+  if (!links || links.length === 0) return;
+  if (filecryptState.active) {
+    console.warn("[EasyDownload] Filecrypt already running, ignoring new container:", containerId);
+    return;
+  }
+  filecryptState.active = true;
+  filecryptState.containerId = containerId;
+  filecryptState.group = filecryptGroupFor(containerId);
+  filecryptState.links = links;
+  filecryptState.index = 0;
+  filecryptState.tabId = null;
+  filecryptState.popups = [];
+  console.log("[EasyDownload] Filecrypt container:", containerId, "links:", links.length);
+  filecryptOpenNext();
+}
+
 function formatBytes(bytes) {
   if (!bytes || bytes <= 0) return "";
   const KB = 1024;
@@ -338,6 +450,13 @@ async function handleDownloadIntercept(item) {
     }
   }
 
+  // Filecrypt sequential group: if a filecrypt resolution is in progress and
+  // this download came from filekeeper.net, tag it so EasyDownload chains it
+  // after the previous file of the same container.
+  const isFilecryptDownload = filecryptState.active &&
+    ((item.referrer && item.referrer.includes("filekeeper.net")) ||
+     targetUrl.includes("filekeeper.net"));
+
   // Forward to EasyDownload desktop core
   try {
     const origUrl = item.url || item.referrer || targetUrl;
@@ -350,6 +469,9 @@ async function handleDownloadIntercept(item) {
       userAgent: navigator.userAgent,
       isVideo: isM3u8
     };
+    if (isFilecryptDownload) {
+      payload.group = filecryptState.group;
+    }
 
     await fetch(`${BRIDGE_URL}/download`, {
       method: "POST",
@@ -357,10 +479,33 @@ async function handleDownloadIntercept(item) {
       body: JSON.stringify(payload)
     });
     console.log("[EasyDownload] Download forwarded successfully:", payload.url, "Filename:", payload.filename);
+    if (isFilecryptDownload) {
+      // Resolved one filecrypt link: close its tab and open the next link.
+      filecryptAdvance();
+    }
   } catch (err) {
     console.error("[EasyDownload] Forward failed:", err);
   }
 }
+
+// Safety net for ad popups: if the filekeeper/filecrypt tab opens a new tab
+// (an ad popup that slipped past the content-script window.open block),
+// remember it so it can be closed when the file is forwarded.
+chrome.tabs.onCreated.addListener((tab) => {
+  if (!filecryptState.active) return;
+  if (tab.openerTabId && tab.openerTabId === filecryptState.tabId) {
+    // Ad popup spawned by the filekeeper/filecrypt tab. Close it right away
+    // (1s grace so a download triggered from it can be intercepted first).
+    // The real download runs in the filekeeper tab, never in the popup.
+    const pid = tab.id;
+    filecryptState.popups.push(pid);
+    console.log("[EasyDownload] Filecrypt popup tab, closing:", pid);
+    setTimeout(() => {
+      chrome.tabs.remove(pid).catch(() => {});
+      filecryptState.popups = filecryptState.popups.filter(id => id !== pid);
+    }, 1000);
+  }
+});
 
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   // 1. Immediately invoke suggest synchronously so Chrome's 60-second wait is ELIMINATED!
@@ -765,6 +910,16 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabVideos.delete(tabId);
+  // If the user closed the filekeeper tab in the middle of a filecrypt
+  // container run, STOP the whole run. Without this, the 90s safety timer
+  // keeps firing filecryptAdvance() and opens the next /Link/ even though
+  // the user already closed the window. (The extension's own tab closes
+  // via filecryptAdvance/filecryptFinish clear filecryptState.tabId first,
+  // so they do not trigger this.)
+  if (filecryptState.active && tabId === filecryptState.tabId) {
+    console.log("[EasyDownload] Filecrypt tab closed by user, stopping container run");
+    filecryptFinish("user closed the filekeeper tab");
+  }
 });
 
 // Context Menu Action
@@ -989,6 +1144,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   } else if (msg.action === "checkStatus") {
     isAppRunning().then(running => sendResponse({ running }));
+    return true;
+  } else if (msg.action === "filecrypt-container") {
+    // From content.js on a filecrypt.cc/Container/ page.
+    if (msg.containerId && Array.isArray(msg.links) && msg.links.length > 0) {
+      filecryptStart(msg.containerId, msg.links);
+      sendResponse({ success: true, count: msg.links.length });
+    } else {
+      sendResponse({ success: false, error: "no links" });
+    }
     return true;
   }
 });
