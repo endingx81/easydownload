@@ -288,6 +288,10 @@ void EmbeddedBrowser::OnContainerLoaded() {
         L"let name = (a.textContent || '').trim(); "
         L"if (!name) { const row = a.closest('tr') || a.parentElement; "
         L"name = row ? (row.textContent || '').trim().split('\\n')[0] : ''; } "
+        // Row text concatenates filename + host + size, e.g. "Game.part01.rarfilekeeper.net5.00 GB".
+        // Keep only the filename part (up to and including its extension).
+        L"const m = name.match(/^(.*?\.(?:tar\.gz|tar\.bz2|tar\.xz|tar\.zst|tbz2|txz|tgz|rar|zip|7z|tar|gz|bz2|xz|iso|img|exe|msi|pdf|mp4|mkv|avi|mov|mp3|flac|epub|cbz|cbr|nsp|nsz|xci|pkg|wbfs|rvz|nds|3ds|cia|wad|elf|bin|cue|apk|ipa|dmg|deb|rpm|cab|lz4|zst|par2|srt|ass|vtt|txt|doc|docx|xls|xlsx|ppt|pptx|jpg|jpeg|png|gif|webp|bmp|tiff|svg|psd|ai|ttf|otf|woff|woff2|eot|001|002|003|004|005|006|007|008|009|010))/i); "
+        L"if (m) name = m[1]; "
         L"lines.push(url + '|' + name.replace(/[\\r\\n|]/g, ' ')); }); "
         L"return lines.join('\\n'); })()";
     RunScript(js, [this](const std::wstring& result) { OnLinksExtracted(result); });
