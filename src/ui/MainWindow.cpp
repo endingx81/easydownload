@@ -755,6 +755,13 @@ LRESULT MainWindow::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                 if (pnmk->wVKey == VK_DELETE) {
                     OnDeleteSelected();
                     return TRUE;
+                } else if (pnmk->wVKey == 'A' && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
+                    // Ctrl+A: 다운로드 리스트 전체 선택 (ListView는 기본적으로 Ctrl+A를 처리하지 않음)
+                    int count = ListView_GetItemCount(m_hListView);
+                    for (int i = 0; i < count; ++i) {
+                        ListView_SetItemState(m_hListView, i, LVIS_SELECTED, LVIS_SELECTED);
+                    }
+                    return TRUE;
                 }
             } else if (nm->code == NM_DBLCLK) {
                 int sel = ListView_GetNextItem(m_hListView, -1, LVNI_SELECTED);
