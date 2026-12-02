@@ -1147,3 +1147,11 @@ AI 에이전트(당신)가 개발 중 **실제로 저질렀던 치명적인 실�
 - **수정**: `LVN_KEYDOWN`에 Ctrl+A 분기 추가 — `wVKey == 'A'` + `GetAsyncKeyState(VK_CONTROL)` 확인 시 `ListView_GetItemCount`만큼 `ListView_SetItemState(..., LVIS_SELECTED)`로 전체 선택. 이제 Ctrl+A 후 Delete 키로 전체 삭제 가능.
 - **빌드**: EasyDownload.exe 994,816 bytes, v1.8.2.0, 오류 0개. Setup `EasyDownload_v1.8.2_Setup.exe` 27,760,543 bytes + `EasyDownload_v1.8.2_Setup.zip` 27,513,022 bytes (프로젝트 폴더 + `~/workspace/` 복사본, v1.8.1 파일은 삭제). GitHub 릴리즈 v1.8.2 배포 완료 (커밋 0119a6d, 태그 v1.8.2, 에셋 2개).
 - **PENDING USER TEST**: v1.8.2 설치 후 다운로드 리스트에서 Ctrl+A → 전부 선택되는지, Delete 키로 전체 삭제되는지 확인.
+
+
+## v1.8.3 설정 저장 버벅임 수정 (2026-12-02)
+- **⭐ 설정 저장 버벅임 (사용자 보고)**: 설정 화면에서 확장자 하나 추가하고 저장만 눌렀는데 저장이 버벅임. **원인**: `Settings::Save()`가 매번 `SetAutoStartWithWindows()`를 부르고, 설정 대화상자 IDOK도 한 번 더 부름 — `SetAutoStartWithWindows()`는 매번 `schtasks /create|delete` 프로세스를 띄우고 최대 5초까지 `WaitForSingleObject`로 기다림. 즉 저장 한 번에 schtasks를 **두 번** 실행해서 최대 10초까지 UI가 멈춤. INI 저장은 빠르지만 schtasks가 느린 것.
+- **수정**: `Settings`에 `m_autoStartSystemState` 추가 (시스템에 실제 적용된 자동 시작 상태). `Load()`에서 로드한 값으로 초기화. `SetAutoStartWithWindows()`는 `enable == m_autoStartSystemState`면 schtasks/레지스트리 작업을 건너뛰고 멤버만 갱신. 값이 실제로 바뀔 때만 schtasks 실행. 이제 확장자만 바꾸고 저장하면 schtasks가 안 뜸.
+- **빌드**: EasyDownload.exe 994,816 bytes, v1.8.3.0, 오류 0개. Setup `EasyDownload_v1.8.3_Setup.exe` 27,733,109 bytes + `EasyDownload_v1.8.3_Setup.zip` 27,486,825 bytes (프로젝트 폴더 + `~/workspace/` 복사본, v1.8.2 파일 삭제). GitHub 릴리즈 v1.8.3 배포 완료 (커밋 5abf655, 태그 v1.8.3, 릴리즈 id 465671464, 에셋 2개).
+- **⚠️ 미해결 — v1.8.2 삭제 시 크래시 (0xc0000409)**: 사용자가 Ctrl+A+Delete 후 크래시 보고. 윈도우 이벤트 로그 확인: easydownload.exe v1.8.2.0, 예외 코드 0xc0000409 (STATUS_STACK_BUFFER_OVERRUN), 오프셋 0x946f1, 2026-12-02 09:55:28. WER 보고서에는 스택 트레이스/덤프 없음. **대응**: 크래시 덤프 수집 설정 완료 (`HKLM\...\LocalDumps\easydownload.exe`, DumpFolder=%LOCALAPPDATA%\CrashDumps, DumpCount=5, DumpType=2). 다음 크래시 시 덤프로 정확한 위치 확인 예정. PENDING: 사용자가 삭제할 때 어떤 항목(다운로드 중인지, 몇 개, 진행 창이 열려 있었는지)인지 확인 필요.
+- **PENDING USER TEST**: v1.8.3 설치 후 설정에서 확장자 추가하고 저장 → 버벅임 없이 바로 저장되는지 확인.
