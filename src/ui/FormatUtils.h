@@ -45,7 +45,7 @@ inline std::wstring FormatSpeed(int64_t bytesPerSec) {
 
 inline std::wstring FormatEta(int64_t seconds) {
     if (seconds < 0) return L"-";
-    if (seconds == 0) return L"완료";
+    if (seconds == 0) return L"1초 미만";
 
     int64_t h = seconds / 3600;
     int64_t m = (seconds % 3600) / 60;
@@ -95,6 +95,26 @@ inline void ForceForegroundWindow(HWND hWnd) {
     SetForegroundWindow(hWnd);
     SetActiveWindow(hWnd);
     SetFocus(hWnd);
+}
+
+inline bool CopyTextToClipboard(HWND hOwner, const std::wstring& text) {
+    if (text.empty()) return false;
+    if (!OpenClipboard(hOwner)) return false;
+    EmptyClipboard();
+    size_t memSize = (text.length() + 1) * sizeof(WCHAR);
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, memSize);
+    bool ok = false;
+    if (hMem) {
+        void* pData = GlobalLock(hMem);
+        if (pData) {
+            memcpy(pData, text.c_str(), memSize);
+            GlobalUnlock(hMem);
+            ok = (SetClipboardData(CF_UNICODETEXT, hMem) != NULL);
+        }
+        if (!ok) GlobalFree(hMem);
+    }
+    CloseClipboard();
+    return ok;
 }
 
 } // namespace EasyDownload

@@ -3,6 +3,7 @@
 #include "HlsDownloader.h"
 #include "SextbExtractor.h"
 #include "Av01Extractor.h"
+#include "Jav123Extractor.h"
 #include "LinkExtractor.h"
 #include "Settings.h"
 #include <shlobj.h>
@@ -108,7 +109,9 @@ DownloadTask::DownloadTask(
     m_isHls = (m_url.find(L".m3u8") != std::wstring::npos) ||
               (m_url.find(L"playlist.txt") != std::wstring::npos) ||
               (m_url.find(L"index.txt") != std::wstring::npos) ||
-              (m_url.find(L"master.txt") != std::wstring::npos);
+              (m_url.find(L"master.txt") != std::wstring::npos) ||
+              (m_url.find(L"embed_server") != std::wstring::npos &&
+               m_url.find(L"pl=") != std::wstring::npos);
     if (m_isHls) {
         // Enforce .mp4 extension for HLS downloads (never save as .m3u8 or .txt playlist file!)
         if (m_filename.length() >= 5 && _wcsicmp(m_filename.c_str() + m_filename.length() - 5, L".m3u8") == 0) {
@@ -145,6 +148,29 @@ DownloadTask::~DownloadTask() {
     }
 }
 
+void DownloadTask::AddLog(const std::wstring& line) {
+    SYSTEMTIME st = { 0 };
+    GetLocalTime(&st);
+    WCHAR ts[32] = { 0 };
+    swprintf_s(ts, L"[%02d:%02d:%02d] ", st.wHour, st.wMinute, st.wSecond);
+    {
+        std::lock_guard<std::mutex> lock(m_logMutex);
+        m_logLines.push_back(std::wstring(ts) + line);
+        while (m_logLines.size() > 1000) m_logLines.pop_front();
+    }
+    m_logVersion.fetch_add(1);
+}
+
+std::wstring DownloadTask::GetLogText() const {
+    std::lock_guard<std::mutex> lock(m_logMutex);
+    std::wstring out;
+    for (const auto& l : m_logLines) {
+        out += l;
+        out += L"\r\n";
+    }
+    return out;
+}
+
 void DownloadTask::Start() {
     // 같은 작업에 Start()가 동시에 들어오면 m_mainThread를 두 번 만들어
     // joinable 스레드 소멸 -> std::terminate() -> 크래시(0xc0000409).
@@ -152,11 +178,32 @@ void DownloadTask::Start() {
     std::lock_guard<std::mutex> lock(m_startMutex);
     if (m_status == TaskStatus::Downloading || m_status == TaskStatus::Connecting) return;
 
+    // A completed task whose file is still on disk must not download
+    // again (the segment cache is gone after merge, so it would fetch
+    // everything from scratch and overwrite the finished file).
+    if (m_status == TaskStatus::Completed) {
+        WIN32_FILE_ATTRIBUTE_DATA fad = { 0 };
+        if (GetFileAttributesExW(m_savePath.c_str(), GetFileExInfoStandard, &fad) &&
+            !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            int64_t fileSize = ((int64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+            if (fileSize > 0) {
+                m_totalBytes = fileSize;
+                m_downloadedBytes = fileSize;
+                AddLog(L"이미 완료된 파일이라 다시 받지 않음: " + m_savePath);
+                if (m_onStatusChanged) m_onStatusChanged(this);
+                return;
+            }
+        }
+    }
+
     m_abortFlag = false;
     m_pauseFlag = false;
     m_speedTracker.Reset();
     m_currentSpeed = 0;
     m_status = TaskStatus::Connecting;
+    AddLog(L"접속 시도: " + m_url);
+    if (!m_pageUrl.empty()) AddLog(L"웹페이지: " + m_pageUrl);
+    AddLog(L"저장 위치: " + m_savePath);
     if (m_onStatusChanged) m_onStatusChanged(this);
 
     if (m_mainThread.joinable()) {
@@ -167,12 +214,68 @@ void DownloadTask::Start() {
 
 void DownloadTask::Pause() {
     if (m_status != TaskStatus::Downloading && m_status != TaskStatus::Connecting) return;
+    AddLog(L"사용자 중단");
     m_pauseFlag = true;
     m_status = TaskStatus::Paused;
     m_speedTracker.Reset();
     m_currentSpeed = 0;
     SaveResumeState();
     if (m_onStatusChanged) m_onStatusChanged(this);
+}
+
+bool DownloadTask::HasResumeData() const {
+    if (m_downloadedBytes.load() > 0 && m_status != TaskStatus::Completed) return true;
+    std::wstring cacheDir = m_savePath + L".hls_parts";
+    WIN32_FIND_DATAW wfd;
+    HANDLE hFind = FindFirstFileW((cacheDir + L"\\seg_*.tmp").c_str(), &wfd);
+    if (hFind != INVALID_HANDLE_VALUE) {
+        FindClose(hFind);
+        return true;
+    }
+    WIN32_FILE_ATTRIBUTE_DATA fad = { 0 };
+    if (GetFileAttributesExW((m_savePath + L".egpart").c_str(), GetFileExInfoStandard, &fad) &&
+        !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        int64_t sz = ((int64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+        if (sz > 0) return true;
+    }
+    return false;
+}
+
+bool DownloadTask::IsCompletedFilePresent() const {
+    if (m_status != TaskStatus::Completed) return false;
+    WIN32_FILE_ATTRIBUTE_DATA fad = { 0 };
+    if (!GetFileAttributesExW(m_savePath.c_str(), GetFileExInfoStandard, &fad)) return false;
+    if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return false;
+    int64_t sz = ((int64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+    return sz > 0;
+}
+
+void DownloadTask::RestartFresh() {
+    if (m_status == TaskStatus::Downloading || m_status == TaskStatus::Connecting) return;
+    // Remove HLS segment cache
+    std::wstring cacheDir = m_savePath + L".hls_parts";
+    WIN32_FIND_DATAW wfd;
+    HANDLE hFind = FindFirstFileW((cacheDir + L"\\*.*").c_str(), &wfd);
+    if (hFind != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                DeleteFileW((cacheDir + L"\\" + wfd.cFileName).c_str());
+            }
+        } while (FindNextFileW(hFind, &wfd));
+        FindClose(hFind);
+        RemoveDirectoryW(cacheDir.c_str());
+    }
+    DeleteFileW((m_savePath + L".egpart").c_str());
+    CleanResumeState();
+    {
+        std::lock_guard<std::mutex> lock(m_chunkMutex);
+        m_chunks.clear();
+    }
+    m_downloadedBytes = 0;
+    m_totalBytes = -1;
+    m_status = TaskStatus::Paused;
+    AddLog(L"처음부터 다시 받기 선택: 받은 데이터 삭제 후 재시작");
+    Start();
 }
 
 void DownloadTask::Resume() {
@@ -229,7 +332,7 @@ std::wstring DownloadTask::GetStatusString() const {
 }
 
 int64_t DownloadTask::GetRemainingSeconds() const {
-    int64_t speed = m_currentSpeed.load();
+    int64_t speed = GetCurrentSpeed();
     if (speed <= 0 || m_totalBytes <= 0) return -1;
     int64_t remainingBytes = m_totalBytes - m_downloadedBytes.load();
     if (remainingBytes <= 0) return 0;
@@ -263,6 +366,7 @@ void DownloadTask::SaveResumeState() {
         std::lock_guard<std::mutex> lk(m_metaMutex);
         out << "URL: " << w2s(m_url) << "\n";
         out << "ORIG_URL: " << w2s(m_originalUrl) << "\n";
+        out << "PAGE_URL: " << w2s(m_pageUrl) << "\n";
         out << "REFERER: " << w2s(m_referer) << "\n";
         out << "USER_AGENT: " << w2s(m_userAgent) << "\n";
     }
@@ -312,6 +416,10 @@ bool DownloadTask::LoadResumeState() {
                 std::wstring ou = s2w(line.substr(10));
                 std::lock_guard<std::mutex> lk(m_metaMutex);
                 if (m_originalUrl.empty() && !ou.empty()) m_originalUrl = ou;
+            } else if (line.rfind("PAGE_URL: ", 0) == 0) {
+                std::wstring pu = s2w(line.substr(10));
+                std::lock_guard<std::mutex> lk(m_metaMutex);
+                if (m_pageUrl.empty() && !pu.empty()) m_pageUrl = pu;
             } else if (line.rfind("REFERER: ", 0) == 0) {
                 std::wstring r = s2w(line.substr(9));
                 std::lock_guard<std::mutex> lk(m_metaMutex);
@@ -372,6 +480,22 @@ void DownloadTask::CleanResumeState() {
 void DownloadTask::SetLoadedState(TaskStatus status) {
     m_status = status;
 
+    // Completed tasks persist no byte counts in tasks.dat, so without
+    // this they reload showing 0% and look unfinished. Use the file on
+    // disk as the source of truth.
+    if (status == TaskStatus::Completed) {
+        WIN32_FILE_ATTRIBUTE_DATA fad = { 0 };
+        if (GetFileAttributesExW(m_savePath.c_str(), GetFileExInfoStandard, &fad) &&
+            !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            int64_t fileSize = ((int64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+            if (fileSize > 0) {
+                m_totalBytes = fileSize;
+                m_downloadedBytes = fileSize;
+            }
+        }
+        return;
+    }
+
     // Check if this is an HLS download with existing segments in cacheDir
     std::wstring cacheDir = m_savePath + L".hls_parts";
     if (PathFileExistsW(cacheDir.c_str())) {
@@ -426,6 +550,7 @@ void DownloadTask::WorkerThreadFunc(HANDLE hTargetFile) {
                 ? &m_chunkDynamicEnds[taskRange.chunkIndex]
                 : nullptr;
 
+            int64_t attemptBytes = 0;
             bool ok = HttpEngine::DownloadRange(
                 m_url,
                 m_referer,
@@ -435,7 +560,8 @@ void DownloadTask::WorkerThreadFunc(HANDLE hTargetFile) {
                 hTargetFile,
                 m_abortFlag,
                 m_pauseFlag,
-                [this, taskRange, &currentOffset](int64_t bytesRead) {
+                [this, taskRange, &currentOffset, &attemptBytes](int64_t bytesRead) {
+                    attemptBytes += bytesRead;
                     currentOffset += bytesRead;
                     m_downloadedBytes += bytesRead;
                     if (taskRange.chunkIndex >= 0 && taskRange.chunkIndex < 32) {
@@ -472,8 +598,13 @@ void DownloadTask::WorkerThreadFunc(HANDLE hTargetFile) {
 
             if (m_abortFlag || m_pauseFlag) break;
 
-            // Connection broke or failed, retry with backoff
-            retryCount++;
+            // Reset retry counter whenever the connection delivered bytes before dropping;
+            // long transfers (e.g. multi-GB CDN files) naturally experience periodic TCP drops.
+            if (attemptBytes > 0) {
+                retryCount = 0;
+            } else {
+                retryCount++;
+            }
             if (retryCount >= maxRetries) {
                 // Push unfinished range back into queue so another surviving worker can take it over
                 if (taskRange.endByte < 0 || currentOffset <= taskRange.endByte) {
@@ -484,8 +615,9 @@ void DownloadTask::WorkerThreadFunc(HANDLE hTargetFile) {
                 break;
             }
 
-            // Backoff sleep (500ms, 1000ms...)
-            std::this_thread::sleep_for(std::chrono::milliseconds(500 * retryCount));
+            // Backoff sleep (longer cooldown when CDN returned 403/429/503)
+            int delayMs = m_serverLimitHit.load() ? (1500 * retryCount) : (500 * retryCount);
+            std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
         }
     }
 
@@ -497,8 +629,15 @@ void DownloadTask::WorkerLoop() {
         (m_url.find(L"youtube.com/watch") != std::wstring::npos) ||
         (m_url.find(L"youtu.be/") != std::wstring::npos) ||
         (m_url.find(L"youtube.com/shorts/") != std::wstring::npos);
+    // javideo.net: the vid-snap edge 403s WinHTTP/curl (TLS fingerprinting)
+    // even with browser headers; route through yt-dlp with Chrome
+    // impersonation instead of the native HLS downloader.
+    // With a browser-fetched manifest (playlistContent) the native HLS
+    // downloader can parse it directly, so skip the yt-dlp route.
+    bool isJavideo = (m_url.find(L"play.javideo.net/v/") != std::wstring::npos) &&
+                     m_playlistContent.empty();
 
-    if (isYouTube) {
+    if (isYouTube || isJavideo) {
         m_isYouTube = true;
         m_url = HlsDownloader::CleanYouTubeUrl(m_url);
         m_status = TaskStatus::Downloading;
@@ -546,6 +685,7 @@ void DownloadTask::WorkerLoop() {
             m_url,
             m_savePath,
             m_abortFlag,
+            m_referer,
             [this](int percent, int64_t downBytes, int64_t totalBytes, int64_t speedBytes) {
                 if (percent < 0) percent = 0;
                 if (percent > 100) percent = 100;
@@ -643,20 +783,52 @@ void DownloadTask::WorkerLoop() {
         return;
     }
 
-    bool isSextb = SextbExtractor::IsSupported(m_url);
-    if (isSextb) {
+    // sextb stream URLs rotate host/token and expire, so on every start/resume
+    // re-extract a fresh stream URL from the page instead of reusing the dead
+    // one saved in the task. The page URL is kept in m_pageUrl (extension
+    // downloads) or m_originalUrl; m_url itself is the page only for pasted links.
+    // Remember the variant the user picked (index-f2 = 720p etc.) before
+    // re-extraction replaces m_url with a fresh master playlist.
+    std::wstring preferredVariant;
+    for (const std::wstring* src : { &m_url, &m_originalUrl }) {
+        size_t vp = src->find(L"index-f");
+        if (vp != std::wstring::npos) {
+            size_t ve = vp + 7;
+            while (ve < src->size() && iswdigit((*src)[ve])) ve++;
+            preferredVariant = src->substr(vp, ve - vp);
+            break;
+        }
+    }
+    std::wstring sextbSource;
+    // Prefer the exact embed URL the user picked (javhd server choice
+    // lives in m_originalUrl after m_url becomes a playlist); the page
+    // URL would re-extract the default server instead.
+    if (SextbExtractor::IsSupported(m_url)) sextbSource = m_url;
+    else if (SextbExtractor::IsSupported(m_originalUrl)) sextbSource = m_originalUrl;
+    else if (SextbExtractor::IsSupported(m_pageUrl)) sextbSource = m_pageUrl;
+    if (!sextbSource.empty()) {
+        AddLog(L"웹페이지에서 다운로드 주소 다시 추출 중: " + sextbSource);
         m_status = TaskStatus::Downloading;
         if (m_onStatusChanged) m_onStatusChanged(this);
 
         std::wstring realStreamUrl;
         std::wstring realTitle;
         std::wstring realReferer;
-        if (SextbExtractor::ExtractStream(m_url, realStreamUrl, realTitle, realReferer, m_abortFlag)) {
+        if (SextbExtractor::ExtractStream(sextbSource, realStreamUrl, realTitle, realReferer, m_abortFlag)) {
+            DebugLogTask(L"sextb-reextract-ok", realStreamUrl);
+            AddLog(L"새 다운로드 주소 추출 성공: " + realStreamUrl);
             {
                 std::lock_guard<std::mutex> lk(m_metaMutex);
                 m_url = realStreamUrl;
                 m_referer = realReferer;
-                if (!realTitle.empty()) {
+                m_playlistContent.clear();
+                m_playlistBaseUrl.clear();
+                // Never rename on resume: the segment cache (.hls_parts) is keyed
+                // by savePath, so a new title would orphan downloaded segments.
+                DWORD cacheAttr = GetFileAttributesW((m_savePath + L".hls_parts").c_str());
+                bool hasCache = cacheAttr != INVALID_FILE_ATTRIBUTES &&
+                                (cacheAttr & FILE_ATTRIBUTE_DIRECTORY);
+                if (!realTitle.empty() && !hasCache) {
                     m_filename = realTitle + L".mp4";
                     WCHAR dir[MAX_PATH] = { 0 };
                     wcscpy_s(dir, m_savePath.c_str());
@@ -664,20 +836,37 @@ void DownloadTask::WorkerLoop() {
                     m_savePath = std::wstring(dir) + L"\\" + m_filename;
                 }
             }
-            m_isHls = true;
+            m_isHls = (realStreamUrl.find(L".m3u8") != std::wstring::npos) ||
+                      (realStreamUrl.find(L"pl=") != std::wstring::npos) ||
+                      (realStreamUrl.find(L"universal-stream-hls") != std::wstring::npos) ||
+                      (sextbSource.find(L"sextb.net/") != std::wstring::npos);
             if (m_onStatusChanged) m_onStatusChanged(this);
+        } else if (m_url.find(L".m3u8") != std::wstring::npos ||
+                   m_url.find(L".txt") != std::wstring::npos ||
+                   (m_url.find(L"embed_server") != std::wstring::npos &&
+                    m_url.find(L"pl=") != std::wstring::npos)) {
+            // Re-extraction failed but we still hold a stream URL; try it as-is
+            // rather than failing a resume that might have worked.
+            DebugLogTask(L"sextb-reextract-fail-keep-old", m_url);
+            AddLog(L"주소 재추출 실패, 기존 주소로 시도: " + m_url);
+            m_isHls = true;
         } else {
             m_status = TaskStatus::Error;
             {
                 std::lock_guard<std::mutex> lk(m_metaMutex);
-                m_errorMessage = L"sextb.net 동영상 스트림 추출 실패";
+                m_errorMessage = L"동영상 스트림 추출 실패";
             }
             if (m_onStatusChanged) m_onStatusChanged(this);
             return;
         }
     }
 
+    // av01/123av page URLs may likewise live in m_pageUrl on extension tasks.
     std::wstring testUrl = !m_originalUrl.empty() ? m_originalUrl : m_url;
+    if (!Av01Extractor::IsSupported(testUrl) && !Jav123Extractor::IsSupported(testUrl) &&
+        (Av01Extractor::IsSupported(m_pageUrl) || Jav123Extractor::IsSupported(m_pageUrl))) {
+        testUrl = m_pageUrl;
+    }
     bool isAv01 = Av01Extractor::IsSupported(testUrl);
     if (isAv01) {
         m_status = TaskStatus::Downloading;
@@ -712,11 +901,52 @@ void DownloadTask::WorkerLoop() {
         }
     }
 
+    if (Jav123Extractor::IsSupported(testUrl)) {
+        m_status = TaskStatus::Downloading;
+        if (m_onStatusChanged) m_onStatusChanged(this);
+
+        std::wstring realStreamUrl;
+        std::wstring realTitle;
+        std::wstring realReferer;
+        if (Jav123Extractor::ExtractStream(testUrl, realStreamUrl, realTitle, realReferer, m_abortFlag)) {
+            {
+                std::lock_guard<std::mutex> lk(m_metaMutex);
+                m_url = realStreamUrl;
+                m_referer = realReferer;
+                bool needsRename = m_filename.empty() || m_filename == L"download.bin" ||
+                                   HttpEngine::IsGenericFilename(m_filename) ||
+                                   m_filename.find(L'.') == std::wstring::npos;
+                if (!realTitle.empty() && needsRename) {
+                    m_filename = realTitle + L".mp4";
+                    WCHAR dir[MAX_PATH] = { 0 };
+                    wcscpy_s(dir, m_savePath.c_str());
+                    PathRemoveFileSpecW(dir);
+                    m_savePath = std::wstring(dir) + L"\\" + m_filename;
+                } else if (m_savePath.length() < 4 || _wcsicmp(m_savePath.c_str() + m_savePath.length() - 4, L".mp4") != 0) {
+                    m_filename += L".mp4";
+                    m_savePath += L".mp4";
+                }
+            }
+            m_isHls = true;
+            if (m_onStatusChanged) m_onStatusChanged(this);
+        } else {
+            m_status = TaskStatus::Error;
+            {
+                std::lock_guard<std::mutex> lk(m_metaMutex);
+                m_errorMessage = L"123av.com 동영상 스트림 추출 실패";
+            }
+            if (m_onStatusChanged) m_onStatusChanged(this);
+            return;
+        }
+    }
+
     bool isHls = m_isHls ||
         (m_url.find(L".m3u8") != std::wstring::npos) ||
         (m_url.find(L"playlist.txt") != std::wstring::npos) ||
         (m_url.find(L"index.txt") != std::wstring::npos) ||
-        (m_url.find(L"master.txt") != std::wstring::npos);
+        (m_url.find(L"master.txt") != std::wstring::npos) ||
+        (m_url.find(L"embed_server") != std::wstring::npos &&
+         m_url.find(L"pl=") != std::wstring::npos);
     if (isHls) {
         WCHAR dir[MAX_PATH] = { 0 };
         wcscpy_s(dir, m_savePath.c_str());
@@ -727,7 +957,6 @@ void DownloadTask::WorkerLoop() {
         if (m_onStatusChanged) m_onStatusChanged(this);
 
         m_speedTracker.Reset();
-        m_speedTracker.Update(0);
 
         // Initialize visual segment chunks
         {
@@ -755,27 +984,66 @@ void DownloadTask::WorkerLoop() {
             }
         }
 
+        // Segments resolve against the fetched media playlist's final
+        // (edge) URL, not against the /v/{token} URL.
+        std::wstring hlsBaseUrl = m_playlistBaseUrl.empty() ? m_url : m_playlistBaseUrl;
+        bool useBridge = !m_playlistContent.empty() && m_url.find(L"play.javideo.net/v/") != std::wstring::npos;
+        if (useBridge) {
+            m_activeWorkers = 1;
+        }
+        AddLog(L"HLS 다운로드 시작 (연결 " + std::to_wstring(useBridge ? 1 : 8) + L"개): " + hlsBaseUrl);
+        auto lastProgressLog = std::chrono::steady_clock::now();
+        int lastLoggedSegs = -1;
         bool ok = HlsDownloader::DownloadHlsStream(
-            m_url,
+            hlsBaseUrl,
             m_savePath,
             m_referer,
             m_cookies,
-            8,
+            useBridge ? 1 : 8,
             m_abortFlag,
             m_pauseFlag,
-            [this](int workerIdx, int workerCompleted, int workerTotal, int completedSegs, int totalSegs, int64_t bytesRead) {
+            [this, useBridge, &lastProgressLog, &lastLoggedSegs](int workerIdx, int workerCompleted, int workerTotal, int completedSegs, int totalSegs, int64_t bytesRead) {
                 m_downloadedBytes = bytesRead;
                 m_currentSpeed = m_speedTracker.Update(bytesRead);
+                auto nowLog = std::chrono::steady_clock::now();
+                if (completedSegs != lastLoggedSegs &&
+                    std::chrono::duration_cast<std::chrono::seconds>(nowLog - lastProgressLog).count() >= 3) {
+                    lastProgressLog = nowLog;
+                    lastLoggedSegs = completedSegs;
+                    AddLog(L"다운로드 중: 세그먼트 " + std::to_wstring(completedSegs) + L"/" +
+                           std::to_wstring(totalSegs) + L", " +
+                           std::to_wstring(bytesRead / (1024 * 1024)) + L" MB, 속도 " +
+                           std::to_wstring(m_currentSpeed.load() / 1024) + L" KB/s");
+                }
 
                 if (totalSegs > 0) {
                     int64_t avg = bytesRead / (completedSegs > 0 ? completedSegs : 1);
                     m_totalBytes = avg * totalSegs;
                 }
 
-                // Update visual segment chunks in parallel!
+                // Update visual segment chunks in parallel (or proportionally in sequential bridge mode)
                 {
                     std::lock_guard<std::mutex> lock(m_chunkMutex);
-                    if (workerIdx >= 0 && workerIdx < (int)m_chunks.size()) {
+                    if (useBridge && totalSegs > 0 && !m_chunks.empty()) {
+                        int nChunks = (int)m_chunks.size();
+                        double overall = (double)completedSegs / (double)totalSegs;
+                        if (overall > 1.0) overall = 1.0;
+                        int filledBlocks = (int)(overall * nChunks);
+                        double remFrac = (overall * nChunks) - filledBlocks;
+                        for (int i = 0; i < nChunks; ++i) {
+                            int64_t chunkTotal = (m_chunks[i].endByte - m_chunks[i].startByte) + 1;
+                            if (i < filledBlocks || completedSegs >= totalSegs) {
+                                m_chunks[i].downloadedBytes = chunkTotal;
+                                m_chunks[i].completed = true;
+                            } else if (i == filledBlocks) {
+                                m_chunks[i].downloadedBytes = (int64_t)(remFrac * chunkTotal);
+                                m_chunks[i].completed = false;
+                            } else {
+                                m_chunks[i].downloadedBytes = 0;
+                                m_chunks[i].completed = false;
+                            }
+                        }
+                    } else if (workerIdx >= 0 && workerIdx < (int)m_chunks.size()) {
                         int64_t chunkTotal = (m_chunks[workerIdx].endByte - m_chunks[workerIdx].startByte) + 1;
                         if (workerTotal > 0) {
                             double prog = (double)workerCompleted / (double)workerTotal;
@@ -789,8 +1057,22 @@ void DownloadTask::WorkerLoop() {
                     }
                 }
             },
-            tokenRefresher
+            tokenRefresher,
+            m_playlistContent.empty() ? nullptr : &m_playlistContent,
+            // javideo: the edge 403s any non-browser segment fetch, so
+            // segments arrive from the browser extension via the bridge.
+            useBridge
+                ? HlsDownloader::SegmentProviderCallback(
+                    [this](int segIdx, const std::wstring&, std::string& outData, std::atomic<bool>& abort) {
+                        return HlsSegmentBridge::Instance().WaitForSegment(m_url, segIdx, outData, 90000, abort, &m_pauseFlag);
+                    })
+                : HlsDownloader::SegmentProviderCallback(),
+            [this](const std::wstring& line) { AddLog(line); },
+            preferredVariant
         );
+        if (useBridge) {
+            HlsSegmentBridge::Instance().ClearVideo(m_url);
+        }
         m_activeWorkers = 0;
         m_speedTracker.Reset();
         m_currentSpeed = 0;
@@ -1226,12 +1508,21 @@ void DownloadTask::WorkerLoop() {
     std::wstring checkUrl = GetUrl();
     std::wstring checkOrigUrl = GetOriginalUrl();
     bool isSingleHost = HttpEngine::IsSingleConnectionHost(checkUrl, checkOrigUrl);
+    std::wstring checkUrlLower = checkUrl;
+    std::transform(checkUrlLower.begin(), checkUrlLower.end(), checkUrlLower.begin(), ::towlower);
+    bool isPikPakCdn = (checkUrlLower.find(L".mypikpak.com/download") != std::wstring::npos);
+    m_serverLimitHit.store(false);
 
     if (useRange) {
         auto& settings = Settings::Instance();
         bool adaptive = isSingleHost ? false : settings.GetAdaptiveSpeedSplitting();
         int initialParts = settings.GetInitialParts();
         int maxParts = settings.GetMaxParts();
+        if (isPikPakCdn) {
+            // PikPak CDN aggressively throttles or drops >4 concurrent range streams
+            if (initialParts > 4) initialParts = 4;
+            if (maxParts > 4) maxParts = 4;
+        }
 
         bool hasResume = LoadResumeState();
         if (!hasResume) {
@@ -1262,22 +1553,69 @@ void DownloadTask::WorkerLoop() {
             }
             m_downloadedBytes = 0;
         } else {
-            std::lock_guard<std::mutex> lock(m_chunkMutex);
-            for (auto& cp : m_chunks) {
-                if (cp.index < 32) {
-                    m_chunkDynamicEnds[cp.index].store(cp.endByte);
-                    m_chunkBytesReceivedInWindow[cp.index].store(0);
+            {
+                std::lock_guard<std::mutex> lock(m_chunkMutex);
+                int desiredUnfinished = std::min(maxParts, isPikPakCdn ? 4 : 8);
+                auto countUnfinished = [&]() {
+                    int cnt = 0;
+                    for (const auto& c : m_chunks) {
+                        if (!c.completed && (c.startByte + c.downloadedBytes) <= c.endByte) cnt++;
+                    }
+                    return cnt;
+                };
+
+                // Re-split large remaining unfinished gaps if fewer chunks remain than desired workers
+                while (countUnfinished() < desiredUnfinished && m_chunks.size() < 32) {
+                    int largestIdx = -1;
+                    int64_t maxRem = 0;
+                    for (size_t i = 0; i < m_chunks.size(); ++i) {
+                        if (m_chunks[i].completed) continue;
+                        int64_t curHead = m_chunks[i].startByte + m_chunks[i].downloadedBytes;
+                        int64_t rem = (m_chunks[i].endByte - curHead) + 1;
+                        if (rem > maxRem && rem >= (4 * 1024 * 1024)) {
+                            maxRem = rem;
+                            largestIdx = (int)i;
+                        }
+                    }
+                    if (largestIdx < 0) break;
+
+                    int64_t curHead = m_chunks[largestIdx].startByte + m_chunks[largestIdx].downloadedBytes;
+                    int64_t oldEnd = m_chunks[largestIdx].endByte;
+                    int64_t splitPoint = curHead + ((oldEnd - curHead) / 2);
+                    if (splitPoint <= curHead || splitPoint > oldEnd) break;
+
+                    m_chunks[largestIdx].endByte = splitPoint - 1;
+                    ChunkProgress extra;
+                    extra.index = (int)m_chunks.size();
+                    extra.startByte = splitPoint;
+                    extra.endByte = oldEnd;
+                    extra.downloadedBytes = 0;
+                    extra.completed = false;
+                    m_chunks.push_back(extra);
                 }
-                if (!cp.completed) {
-                    int64_t start = cp.startByte + cp.downloadedBytes;
-                    if (start <= cp.endByte) {
-                        RangeItem item = { cp.index, start, cp.endByte };
-                        m_rangeQueue.push_back(item);
-                    } else {
-                        cp.completed = true;
+
+                std::lock_guard<std::mutex> rLock(m_rangeMutex);
+                for (auto& cp : m_chunks) {
+                    if (cp.index < 32) {
+                        m_chunkDynamicEnds[cp.index].store(cp.endByte);
+                        m_chunkBytesReceivedInWindow[cp.index].store(0);
+                    }
+                    if (!cp.completed) {
+                        int64_t start = cp.startByte + cp.downloadedBytes;
+                        if (start <= cp.endByte) {
+                            RangeItem item = { cp.index, start, cp.endByte };
+                            m_rangeQueue.push_back(item);
+                        } else {
+                            cp.completed = true;
+                        }
                     }
                 }
+                // Prioritize earliest un-downloaded byte ranges first across workers
+                std::sort(m_rangeQueue.begin(), m_rangeQueue.end(), [](const RangeItem& a, const RangeItem& b) {
+                    return a.startByte < b.startByte;
+                });
             }
+            SaveResumeState();
         }
     } else {
         std::lock_guard<std::mutex> lock(m_chunkMutex);
@@ -1305,7 +1643,7 @@ void DownloadTask::WorkerLoop() {
 
     m_workerThreads.clear();
 
-    int threadCount = (int)m_chunks.size();
+    int threadCount = (int)m_rangeQueue.size();
     if (threadCount > 12) threadCount = 12;
     if (threadCount < 1) threadCount = 1;
 
@@ -1316,6 +1654,7 @@ void DownloadTask::WorkerLoop() {
     auto& settings = Settings::Instance();
     bool adaptive = isSingleHost ? false : settings.GetAdaptiveSpeedSplitting();
     int maxParts = settings.GetMaxParts();
+    if (isPikPakCdn && maxParts > 4) maxParts = 4;
     int speedTier = settings.GetInternetSpeedTier();
 
     int64_t saturationThreshold = INT64_MAX;
@@ -1556,6 +1895,12 @@ std::wstring DownloadTask::GetDisplayUrl() const {
         }
     }
     return HttpEngine::FormatDisplayUrl(displayTarget);
+}
+
+std::wstring DownloadTask::GetDisplayPageUrl() const {
+    std::wstring page = GetPageUrl();
+    if (page.empty()) return L"-";
+    return HttpEngine::FormatDisplayUrl(page);
 }
 
 } // namespace EasyDownload

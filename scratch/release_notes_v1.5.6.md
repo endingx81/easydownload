@@ -19,3 +19,4 @@ EasyDownload v1.5.6 업데이트에서는 1회성 토큰 CDN(MegaUp, 1Fichier �
 4. **배포 산출물**:
    - `EasyDownload_Setup.exe` (v1.5.6 단일 설치 파일, EasyInstall 패키징)
    - `EasyDownload_v1.5.6_Portable.zip` (v1.5.6 무설치 포터블 압축본)
+

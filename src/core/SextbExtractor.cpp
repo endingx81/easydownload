@@ -143,7 +143,85 @@ static std::string WideToUtf8(const std::wstring& wstr) {
 }
 
 bool SextbExtractor::IsSupported(const std::wstring& url) {
-    return (url.find(L"sextb.net/") != std::wstring::npos);
+    return (url.find(L"sextb.net/") != std::wstring::npos) ||
+           (url.find(L"javhd.") != std::wstring::npos) ||
+           // embed player page (p=TOKEN), not the playlist (pl=HASH)
+           (url.find(L"embed_server") != std::wstring::npos &&
+            (url.find(L"?p=") != std::wstring::npos ||
+             url.find(L"&p=") != std::wstring::npos));
+}
+
+// javhd.today: the watch page hides player URLs base64-encoded in
+// data-embeds (JSON list of embed_serverNN.php?p=TOKEN on stream hosts).
+// The player page carries var TOKEN; embed_serverNN.php?json=1&next=0&p=
+// TOKEN returns {"playlist":"/embed_serverNN.php?pl=HASH",...} and that
+// playlist URL serves the HLS manifest (segments on tiktokcdn).
+static bool ExtractJavhd(const std::wstring& pageUrl,
+                         std::wstring& outStreamUrl,
+                         std::wstring& outTitle,
+                         std::wstring& outReferer,
+                         std::atomic<bool>& abortFlag) {
+    std::wstring embedUrl;
+    std::wstring pageReferer = pageUrl;
+    if (pageUrl.find(L"embed_server") != std::wstring::npos) {
+        embedUrl = pageUrl;
+    } else {
+        std::string html;
+        if (!HttpEngine::DownloadBuffer(pageUrl, L"", L"", html, abortFlag)) return false;
+        std::string pageTitle = FindAttr(html, "og:title\" content=\"", "\"");
+        if (!pageTitle.empty()) {
+            outTitle = HttpEngine::SanitizeFilename(Utf8ToWide(pageTitle), 80);
+        }
+        std::string b64 = FindAttr(html, "data-embeds=\"", "\"");
+        if (b64.empty()) return false;
+        std::string decoded = Base64Decode(b64);
+        size_t hp = decoded.find("https://");
+        if (hp == std::string::npos) return false;
+        size_t he = decoded.find('"', hp);
+        if (he == std::string::npos) return false;
+        embedUrl = Utf8ToWide(decoded.substr(hp, he - hp));
+    }
+    if (embedUrl.empty()) return false;
+
+    std::string playerHtml;
+    if (!HttpEngine::DownloadBuffer(embedUrl, pageReferer, L"", playerHtml, abortFlag)) return false;
+    std::string token = FindAttr(playerHtml, "var TOKEN = \"", "\"");
+    if (token.empty()) {
+        // TOKEN is the p= parameter of the embed URL itself.
+        std::string eu = WideToUtf8(embedUrl);
+        size_t pp = eu.find("p=");
+        if (pp != std::string::npos) token = eu.substr(pp + 2);
+    }
+    if (token.empty()) return false;
+
+    std::wstring base = embedUrl.substr(0, embedUrl.find(L'?'));
+    std::wstring jsonUrl = base + L"?json=1&next=0&p=" + Utf8ToWide(token);
+    std::string json;
+    if (!HttpEngine::DownloadBuffer(jsonUrl, pageReferer, L"", json, abortFlag)) return false;
+    // Server types differ: vsembed/vidara use "playlist", streamhg/voe
+    // use "src" (universal-stream-hls/.../playlist.m3u8), streamtape
+    // uses "media" (single mp4 file).
+    std::string playlist = FindAttr(json, "\"playlist\":\"", "\"");
+    if (playlist.empty()) playlist = FindAttr(json, "\"src\":\"", "\"");
+    if (playlist.empty()) playlist = FindAttr(json, "\"media\":\"", "\"");
+    if (playlist.empty()) return false;
+    // Unescape JSON slashes.
+    std::string clean;
+    for (size_t i = 0; i < playlist.size(); ++i) {
+        if (playlist[i] == '\\' && i + 1 < playlist.size() && playlist[i + 1] == '/') continue;
+        clean.push_back(playlist[i]);
+    }
+    std::string jTitle = FindAttr(json, "\"title\":\"", "\"");
+    if (!jTitle.empty() && outTitle.empty()) {
+        outTitle = HttpEngine::SanitizeFilename(Utf8ToWide(jTitle), 80);
+    }
+    // Playlist path is relative to the embed host.
+    size_t hostEnd = base.find(L'/', 8);
+    std::wstring origin = (hostEnd == std::wstring::npos) ? base : base.substr(0, hostEnd);
+    outStreamUrl = (clean.rfind("http", 0) == 0) ? Utf8ToWide(clean)
+                                                 : origin + Utf8ToWide(clean);
+    outReferer = pageReferer;
+    return true;
 }
 
 bool SextbExtractor::ExtractStream(
@@ -156,6 +234,12 @@ bool SextbExtractor::ExtractStream(
     outStreamUrl.clear();
     outTitle.clear();
     outReferer.clear();
+
+    if (pageUrl.find(L"javhd.") != std::wstring::npos ||
+        (pageUrl.find(L"embed_server") != std::wstring::npos &&
+         pageUrl.find(L"pl=") == std::wstring::npos)) {
+        return ExtractJavhd(pageUrl, outStreamUrl, outTitle, outReferer, abortFlag);
+    }
 
     // 1. Extract slug from URL
     std::wstring cleanUrl = pageUrl;
@@ -327,6 +411,22 @@ bool SextbExtractor::ExtractStream(
 
                         std::string unpacked = UnpackDeanEdwards(scriptBlock);
                         if (!unpacked.empty()) {
+                            // Player priority is links.hls4 || links.hls3 || links.hls2.
+                            // hls2 (cdn-*.com master.m3u8) can 502 while hls4
+                            // (/stream/.../master.m3u8 on the player host) works,
+                            // so follow the player's own order instead of taking
+                            // the first https .m3u8 in the script.
+                            for (const char* key : { "\"hls4\":\"", "\"hls3\":\"", "\"hls2\":\"" }) {
+                                std::string link = FindAttr(unpacked, key, "\"");
+                                if (link.empty()) continue;
+                                if (link.rfind("/", 0) == 0) {
+                                    link = std::string("https://") + host + link;
+                                }
+                                if (link.find("http") != 0) continue;
+                                outStreamUrl = Utf8ToWide(link);
+                                outReferer = Utf8ToWide(std::string("https://") + host + "/");
+                                return true;
+                            }
                             size_t m3u8Pos = unpacked.find("https://");
                             while (m3u8Pos != std::string::npos) {
                                 size_t m3u8End = unpacked.find_first_of("\"' \t\r\n", m3u8Pos);

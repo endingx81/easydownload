@@ -83,6 +83,9 @@ INT_PTR CALLBACK DownloadInfoDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM wPa
 
         SetDlgItemTextW(hDlg, IDC_EDT_INFO_SAVEPATH, spTask->GetSavePath().c_str());
         SetDlgItemTextW(hDlg, IDC_EDT_INFO_URL, spTask->GetDisplayUrl().c_str());
+        std::wstring pageUrl = spTask->GetPageUrl();
+        SetDlgItemTextW(hDlg, IDC_EDT_INFO_PAGE_URL, pageUrl.empty() ? L"-" : pageUrl.c_str());
+        EnableWindow(GetDlgItem(hDlg, IDC_BTN_INFO_COPY_PAGE_URL), !pageUrl.empty());
 
         SetDlgItemTextW(hDlg, IDC_LBL_INFO_CREATED, spTask->GetCreatedAt().c_str());
         SetDlgItemTextW(hDlg, IDC_LBL_INFO_COMPLETED, spTask->GetCompletedAt().empty() ? L"-" : spTask->GetCompletedAt().c_str());
@@ -110,21 +113,18 @@ INT_PTR CALLBACK DownloadInfoDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM wPa
             return TRUE;
         }
         case IDC_BTN_INFO_COPY_URL: {
-            if (task && !task->GetUrl().empty()) {
-                if (OpenClipboard(hDlg)) {
-                    EmptyClipboard();
-                    std::wstring url = task->GetUrl();
-                    size_t memSize = (url.length() + 1) * sizeof(WCHAR);
-                    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, memSize);
-                    if (hMem) {
-                        memcpy(GlobalLock(hMem), url.c_str(), memSize);
-                        GlobalUnlock(hMem);
-                        SetClipboardData(CF_UNICODETEXT, hMem);
-                    }
-                    CloseClipboard();
-
-                    SetDlgItemTextW(hDlg, IDC_BTN_INFO_COPY_URL, L"복사 완료!");
-                    SetTimer(hDlg, 100, 1500, NULL);
+            if (task && !task->GetUrl().empty() && CopyTextToClipboard(hDlg, task->GetUrl())) {
+                SetDlgItemTextW(hDlg, IDC_BTN_INFO_COPY_URL, L"복사 완료!");
+                SetTimer(hDlg, 100, 1500, NULL);
+            }
+            return TRUE;
+        }
+        case IDC_BTN_INFO_COPY_PAGE_URL: {
+            if (task) {
+                std::wstring pageUrl = task->GetPageUrl();
+                if (!pageUrl.empty() && CopyTextToClipboard(hDlg, pageUrl)) {
+                    SetDlgItemTextW(hDlg, IDC_BTN_INFO_COPY_PAGE_URL, L"복사 완료!");
+                    SetTimer(hDlg, 101, 1500, NULL);
                 }
             }
             return TRUE;
@@ -141,6 +141,10 @@ INT_PTR CALLBACK DownloadInfoDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM wPa
         if (wParam == 100) {
             KillTimer(hDlg, 100);
             SetDlgItemTextW(hDlg, IDC_BTN_INFO_COPY_URL, L"주소 복사(&C)");
+            return TRUE;
+        } else if (wParam == 101) {
+            KillTimer(hDlg, 101);
+            SetDlgItemTextW(hDlg, IDC_BTN_INFO_COPY_PAGE_URL, L"웹페이지 복사(&P)");
             return TRUE;
         }
         break;

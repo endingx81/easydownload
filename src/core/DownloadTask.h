@@ -122,6 +122,15 @@ public:
 
     int64_t GetSpeed() const {
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_lastReportedSpeed <= 0) return 0;
+        auto stallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - m_lastUpdateTime).count();
+        if (stallMs > 3000) return 0;
+        if (stallMs > 1200) {
+            // Linear decay to 0 between 1.2s and 3s of no progress.
+            double frac = 1.0 - (double)(stallMs - 1200) / 1800.0;
+            return (int64_t)(m_lastReportedSpeed * frac);
+        }
         return m_lastReportedSpeed;
     }
 
@@ -187,7 +196,27 @@ public:
         std::lock_guard<std::mutex> lock(m_metaMutex);
         m_originalUrl = origUrl;
     }
+    std::wstring GetRawOriginalUrl() const {
+        std::lock_guard<std::mutex> lock(m_metaMutex);
+        return m_originalUrl;
+    }
+    std::wstring GetPageUrl() const {
+        std::lock_guard<std::mutex> lock(m_metaMutex);
+        if (!m_pageUrl.empty()) return m_pageUrl;
+        if (!m_referer.empty()) return m_referer;
+        if (!m_originalUrl.empty() && m_originalUrl != m_url) return m_originalUrl;
+        return L"";
+    }
+    std::wstring GetRawPageUrl() const {
+        std::lock_guard<std::mutex> lock(m_metaMutex);
+        return m_pageUrl;
+    }
+    void SetPageUrl(const std::wstring& pageUrl) {
+        std::lock_guard<std::mutex> lock(m_metaMutex);
+        m_pageUrl = pageUrl;
+    }
     std::wstring GetDisplayUrl() const;
+    std::wstring GetDisplayPageUrl() const;
     std::wstring GetSavePath() const {
         std::lock_guard<std::mutex> lock(m_metaMutex);
         return m_savePath;
@@ -240,7 +269,10 @@ public:
     int64_t GetTotalBytes() const { return m_totalBytes.load(); }
     void SetTotalBytes(int64_t total) { m_totalBytes.store(total); }
     int64_t GetDownloadedBytes() const { return m_downloadedBytes.load(); }
-    int64_t GetCurrentSpeed() const { return m_currentSpeed.load(); }
+    int64_t GetCurrentSpeed() const {
+        if (m_status.load() != TaskStatus::Downloading) return 0;
+        return m_speedTracker.GetSpeed();
+    }
     int64_t GetRemainingSeconds() const;
     int GetNumParts() const;
     int GetActiveWorkersCount() const { return m_activeWorkers.load(); }
@@ -269,6 +301,22 @@ public:
     void SetIsYouTube(bool yt) { m_isYouTube = yt; }
     bool IsAudioOnly() const { return m_isAudioOnly; }
     void SetIsAudioOnly(bool audio) { m_isAudioOnly = audio; }
+    std::wstring GetPlaylistBaseUrl() const {
+        std::lock_guard<std::mutex> lock(m_metaMutex);
+        return m_playlistBaseUrl;
+    }
+    void SetPlaylistBaseUrl(const std::wstring& url) {
+        std::lock_guard<std::mutex> lock(m_metaMutex);
+        m_playlistBaseUrl = url;
+    }
+    std::wstring GetPlaylistContent() const {
+        std::lock_guard<std::mutex> lock(m_metaMutex);
+        return m_playlistContent;
+    }
+    void SetPlaylistContent(const std::wstring& content) {
+        std::lock_guard<std::mutex> lock(m_metaMutex);
+        m_playlistContent = content;
+    }
     std::wstring GetAudioFormat() const {
         std::lock_guard<std::mutex> lock(m_metaMutex);
         return m_audioFormat;
@@ -280,7 +328,21 @@ public:
 
     std::vector<ChunkProgress> GetChunksProgress();
 
+    // Per-task detail log shown in the progress dialog (접속 시도/연결/속도/오류).
+    void AddLog(const std::wstring& line);
+
+    // True when partial data exists (HLS segment cache or .egpart), so
+    // starting can resume instead of fetching everything again.
+    bool HasResumeData() const;
+    // True when the task completed and its file is still on disk.
+    bool IsCompletedFilePresent() const;
+    // Discard partial data (and completed state) and download from scratch.
+    void RestartFresh();
+    std::wstring GetLogText() const;
+    int64_t GetLogVersion() const { return m_logVersion.load(); }
+
     void SetLoadedState(TaskStatus status);
+    void SaveResumeState();
 
     void SetOnStatusChanged(std::function<void(DownloadTask*)> callback) { m_onStatusChanged = callback; }
 
@@ -302,13 +364,13 @@ public:
 private:
     void WorkerLoop();
     void WorkerThreadFunc(HANDLE hTargetFile);
-    void SaveResumeState();
     bool LoadResumeState();
     void CleanResumeState();
 
     std::wstring m_id;
     std::wstring m_url;
     std::wstring m_originalUrl;
+    std::wstring m_pageUrl;
     std::wstring m_referer;
     std::wstring m_cookies;
     std::wstring m_userAgent;
@@ -329,6 +391,8 @@ private:
     bool m_isYouTube{ false };
     bool m_isAudioOnly{ false };
     std::wstring m_audioFormat{ L"mp3" };
+    std::wstring m_playlistContent;
+    std::wstring m_playlistBaseUrl;
 
     std::atomic<TaskStatus> m_status{ TaskStatus::Queued };
     std::atomic<WaitKind> m_waitKind{ WaitKind::None };
@@ -339,6 +403,10 @@ private:
 
     std::vector<ChunkProgress> m_chunks;
     std::mutex m_chunkMutex;
+
+    mutable std::mutex m_logMutex;
+    std::deque<std::wstring> m_logLines;
+    std::atomic<int64_t> m_logVersion{ 0 };
 
     std::atomic<int64_t> m_chunkDynamicEnds[32];
     std::atomic<int64_t> m_chunkBytesReceivedInWindow[32];
@@ -358,7 +426,7 @@ private:
 
     std::function<void(DownloadTask*)> m_onStatusChanged;
 
-    SpeedTracker m_speedTracker;
+    mutable SpeedTracker m_speedTracker;
 };
 
 } // namespace EasyDownload

@@ -937,179 +937,243 @@ bool HttpEngine::DownloadBuffer(
     DebugLogHttp(L"DownloadBuffer", url, 0);
     if (outStatusCode) *outStatusCode = 0;
     outData.clear();
-    URL_COMPONENTS urlComp = { 0 };
-    urlComp.dwStructSize = sizeof(urlComp);
-    urlComp.dwHostNameLength = (DWORD)-1;
-    urlComp.dwUrlPathLength = (DWORD)-1;
-    urlComp.dwExtraInfoLength = (DWORD)-1;
 
-    if (!WinHttpCrackUrl(url.c_str(), (DWORD)url.length(), 0, &urlComp)) {
-        return false;
-    }
-
-    std::wstring host(urlComp.lpszHostName, urlComp.dwHostNameLength);
-    std::wstring path = (urlComp.lpszUrlPath && urlComp.dwUrlPathLength > 0)
-        ? std::wstring(urlComp.lpszUrlPath, urlComp.dwUrlPathLength)
-        : L"/";
-    if (urlComp.lpszExtraInfo && urlComp.dwExtraInfoLength > 0) {
-        path.append(urlComp.lpszExtraInfo, urlComp.dwExtraInfoLength);
-    }
-
-    HINTERNET hSession = WinHttpOpen(
-        DEFAULT_USER_AGENT,
-        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-        WINHTTP_NO_PROXY_NAME,
-        WINHTTP_NO_PROXY_BYPASS,
-        0
-    );
-    if (!hSession) return false;
-    WinHttpSetTimeouts(hSession, 10000, 15000, 15000, 60000);
-
-    HINTERNET hConnect = WinHttpConnect(hSession, host.c_str(), urlComp.nPort, 0);
-    if (!hConnect) {
-        WinHttpCloseHandle(hSession);
-        return false;
-    }
-
-    std::wstring effectiveReferer = referer;
-    if (effectiveReferer.empty()) {
-        if (url.find(L"surrit.com") != std::wstring::npos) {
-            effectiveReferer = L"https://missav123.com/";
-        } else if (url.find(L"f4s") != std::wstring::npos) {
-            effectiveReferer = L"https://f4scdn.com/";
+    // Manual redirect handling (max 10 hops). WinHTTP auto-redirect drops
+    // custom Cookie/Referer headers on a cross-host 302, and some CDNs
+    // (e.g. javideo's edge) 403 without a Referer. Follow redirects
+    // ourselves so Referer (= previous URL) and cookies survive each hop,
+    // like a browser does.
+    std::wstring curUrl = url;
+    std::wstring curReferer = referer;
+    std::wstring curCookies = cookies;
+    // Effective referer defaults (surrit/f4s) apply to the initial URL only.
+    if (curReferer.empty()) {
+        if (curUrl.find(L"surrit.com") != std::wstring::npos) {
+            curReferer = L"https://missav123.com/";
+        } else if (curUrl.find(L"f4s") != std::wstring::npos) {
+            curReferer = L"https://f4scdn.com/";
         }
     }
 
-    DWORD flags = (urlComp.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-    HINTERNET hRequest = WinHttpOpenRequest(
-        hConnect,
-        L"GET",
-        path.c_str(),
-        NULL,
-        WINHTTP_NO_REFERER,
-        WINHTTP_DEFAULT_ACCEPT_TYPES,
-        flags
-    );
+    for (int hop = 0; hop <= 10; ++hop) {
+        if (abortFlag) return false;
+        URL_COMPONENTS urlComp = { 0 };
+        urlComp.dwStructSize = sizeof(urlComp);
+        urlComp.dwHostNameLength = (DWORD)-1;
+        urlComp.dwUrlPathLength = (DWORD)-1;
+        urlComp.dwExtraInfoLength = (DWORD)-1;
 
-    if (!hRequest) {
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
-        return false;
-    }
+        if (!WinHttpCrackUrl(curUrl.c_str(), (DWORD)curUrl.length(), 0, &urlComp)) {
+            return false;
+        }
 
-    // Enable HTTP/2 protocol flag
-    DWORD protocols = WINHTTP_PROTOCOL_FLAG_HTTP2;
-    WinHttpSetOption(hRequest, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &protocols, sizeof(protocols));
+        std::wstring host(urlComp.lpszHostName, urlComp.dwHostNameLength);
+        std::wstring reqPath = (urlComp.lpszUrlPath && urlComp.dwUrlPathLength > 0)
+            ? std::wstring(urlComp.lpszUrlPath, urlComp.dwUrlPathLength)
+            : L"/";
+        if (urlComp.lpszExtraInfo && urlComp.dwExtraInfoLength > 0) {
+            reqPath.append(urlComp.lpszExtraInfo, urlComp.dwExtraInfoLength);
+        }
+        std::wstring scheme = (urlComp.nScheme == INTERNET_SCHEME_HTTPS) ? L"https" : L"http";
 
-    if (flags & WINHTTP_FLAG_SECURE) {
-        DWORD secFlags = SECURITY_FLAG_IGNORE_UNKNOWN_CA |
-                         SECURITY_FLAG_IGNORE_CERT_DATE_INVALID |
-                         SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
-                         SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
-        WinHttpSetOption(hRequest, WINHTTP_OPTION_SECURITY_FLAGS, &secFlags, sizeof(secFlags));
-    }
+        HINTERNET hSession = WinHttpOpen(
+            DEFAULT_USER_AGENT,
+            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            WINHTTP_NO_PROXY_NAME,
+            WINHTTP_NO_PROXY_BYPASS,
+            0
+        );
+        if (!hSession) return false;
+        WinHttpSetTimeouts(hSession, 10000, 15000, 15000, 60000);
 
-    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-    WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+        HINTERNET hConnect = WinHttpConnect(hSession, host.c_str(), urlComp.nPort, 0);
+        if (!hConnect) {
+            WinHttpCloseHandle(hSession);
+            return false;
+        }
 
-    std::wstring headers;
-    if (!cookies.empty()) {
-        headers += L"Cookie: " + cookies + L"\r\n";
-    }
-    if (!effectiveReferer.empty()) {
-        headers += L"Referer: " + effectiveReferer + L"\r\n";
-    }
-    if (effectiveReferer.find(L"f4s") != std::wstring::npos || url.find(L"f4s") != std::wstring::npos) {
-        headers += L"Origin: https://f4scdn.com\r\n";
-    }
-    if (effectiveReferer.find(L"av01") != std::wstring::npos || url.find(L"av01") != std::wstring::npos ||
-        effectiveReferer.find(L"iw01.xyz") != std::wstring::npos || url.find(L"iw01.xyz") != std::wstring::npos) {
-        headers += L"Origin: https://www.av01.media\r\n";
-    }
-    if (!customHeaders.empty()) {
-        headers += customHeaders;
-        if (customHeaders.back() != L'\n') headers += L"\r\n";
-    }
+        DWORD flags = (urlComp.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+        HINTERNET hRequest = WinHttpOpenRequest(
+            hConnect,
+            L"GET",
+            reqPath.c_str(),
+            NULL,
+            WINHTTP_NO_REFERER,
+            WINHTTP_DEFAULT_ACCEPT_TYPES,
+            flags
+        );
+        if (!hRequest) {
+            WinHttpCloseHandle(hConnect);
+            WinHttpCloseHandle(hSession);
+            return false;
+        }
 
-    BOOL bSend = WinHttpSendRequest(
-        hRequest,
-        headers.c_str(),
-        (DWORD)headers.length(),
-        NULL,
-        0,
-        0,
-        0
-    );
+        // Enable HTTP/2 protocol flag
+        DWORD protocols = WINHTTP_PROTOCOL_FLAG_HTTP2;
+        WinHttpSetOption(hRequest, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &protocols, sizeof(protocols));
 
-    bool success = false;
-    if (bSend && WinHttpReceiveResponse(hRequest, NULL)) {
+        if (flags & WINHTTP_FLAG_SECURE) {
+            DWORD secFlags = SECURITY_FLAG_IGNORE_UNKNOWN_CA |
+                             SECURITY_FLAG_IGNORE_CERT_DATE_INVALID |
+                             SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
+                             SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
+            WinHttpSetOption(hRequest, WINHTTP_OPTION_SECURITY_FLAGS, &secFlags, sizeof(secFlags));
+        }
+
+        DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+
+        std::wstring headers;
+        if (!curCookies.empty()) {
+            headers += L"Cookie: " + curCookies + L"\r\n";
+        }
+        if (!curReferer.empty()) {
+            headers += L"Referer: " + curReferer + L"\r\n";
+        }
+        if (curReferer.find(L"f4s") != std::wstring::npos || curUrl.find(L"f4s") != std::wstring::npos) {
+            headers += L"Origin: https://f4scdn.com\r\n";
+        }
+        if (curReferer.find(L"av01") != std::wstring::npos || curUrl.find(L"av01") != std::wstring::npos ||
+            curReferer.find(L"iw01.xyz") != std::wstring::npos || curUrl.find(L"iw01.xyz") != std::wstring::npos) {
+            headers += L"Origin: https://www.av01.media\r\n";
+        }
+        if (!customHeaders.empty()) {
+            headers += customHeaders;
+            if (customHeaders.back() != L'\n') headers += L"\r\n";
+        }
+
+        BOOL bSend = WinHttpSendRequest(
+            hRequest,
+            headers.c_str(),
+            (DWORD)headers.length(),
+            NULL,
+            0,
+            0,
+            0
+        );
+
+        bool done = false;
+        bool success = false;
         DWORD statusCode = 0;
-        DWORD dwSize = sizeof(statusCode);
-        WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &dwSize, WINHTTP_NO_HEADER_INDEX);
-        if (outStatusCode) *outStatusCode = (int)statusCode;
-        DebugLogHttp(L"DownloadBuffer", url, (int)statusCode);
+        std::wstring nextUrl;
+        std::wstring hopCookies;
+        if (bSend && WinHttpReceiveResponse(hRequest, NULL)) {
+            DWORD dwSize = sizeof(statusCode);
+            WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &dwSize, WINHTTP_NO_HEADER_INDEX);
+            if (outStatusCode) *outStatusCode = (int)statusCode;
+            DebugLogHttp(L"DownloadBuffer", curUrl, (int)statusCode);
 
-        // Capture response cookies (Set-Cookie) so a follow-up POST can reuse the
-        // same session. 1fichier ties its free-download countdown to the session
-        // cookie; POSTing without it starts a fresh session whose countdown never
-        // elapsed, so no direct link is returned.
-        if (outCookies) {
-            outCookies->clear();
-            DWORD rawSize = 0;
-            WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, NULL, &rawSize, WINHTTP_NO_HEADER_INDEX);
-            if (rawSize > 0) {
-                std::vector<WCHAR> rawBuf(rawSize / sizeof(WCHAR) + 1, 0);
-                DWORD bufBytes = rawSize;
-                if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, rawBuf.data(), &bufBytes, WINHTTP_NO_HEADER_INDEX)) {
-                    std::wstring rawHeaders(rawBuf.data());
-                    std::wstring lower = rawHeaders;
-                    for (auto& c : lower) c = (wchar_t)towlower(c);
-                    size_t pos = 0;
-                    while (true) {
-                        size_t found = lower.find(L"set-cookie:", pos);
-                        if (found == std::wstring::npos) break;
-                        size_t valStart = found + 11;
-                        size_t lineEnd = rawHeaders.find(L"\r\n", valStart);
-                        if (lineEnd == std::wstring::npos) lineEnd = rawHeaders.length();
-                        std::wstring cookieLine = rawHeaders.substr(valStart, lineEnd - valStart);
-                        size_t semi = cookieLine.find(L';');
-                        if (semi != std::wstring::npos) cookieLine = cookieLine.substr(0, semi);
-                        // Trim leading spaces.
-                        size_t first = cookieLine.find_first_not_of(L" \t");
-                        if (first != std::wstring::npos) cookieLine = cookieLine.substr(first);
-                        if (!cookieLine.empty()) {
-                            if (!outCookies->empty()) *outCookies += L"; ";
-                            *outCookies += cookieLine;
+            // Capture Set-Cookie from this hop so redirect targets get the
+            // session cookies (same reason as the 1fichier flow).
+            {
+                DWORD rawSize = 0;
+                WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, NULL, &rawSize, WINHTTP_NO_HEADER_INDEX);
+                if (rawSize > 0) {
+                    std::vector<WCHAR> rawBuf(rawSize / sizeof(WCHAR) + 1, 0);
+                    DWORD bufBytes = rawSize;
+                    if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, rawBuf.data(), &bufBytes, WINHTTP_NO_HEADER_INDEX)) {
+                        std::wstring rawHeaders(rawBuf.data());
+                        std::wstring lower = rawHeaders;
+                        for (auto& c : lower) c = (wchar_t)towlower(c);
+                        size_t pos = 0;
+                        while (true) {
+                            size_t found = lower.find(L"set-cookie:", pos);
+                            if (found == std::wstring::npos) break;
+                            size_t valStart = found + 11;
+                            size_t lineEnd = rawHeaders.find(L"\r\n", valStart);
+                            if (lineEnd == std::wstring::npos) lineEnd = rawHeaders.length();
+                            std::wstring cookieLine = rawHeaders.substr(valStart, lineEnd - valStart);
+                            size_t semi = cookieLine.find(L';');
+                            if (semi != std::wstring::npos) cookieLine = cookieLine.substr(0, semi);
+                            size_t first = cookieLine.find_first_not_of(L" \t");
+                            if (first != std::wstring::npos) cookieLine = cookieLine.substr(first);
+                            if (!cookieLine.empty()) {
+                                if (!hopCookies.empty()) hopCookies += L"; ";
+                                hopCookies += cookieLine;
+                            }
+                            pos = lineEnd;
                         }
-                        pos = lineEnd;
                     }
                 }
             }
-        }
 
-        if (statusCode >= 200 && statusCode < 400) {
-            std::vector<char> buffer(64 * 1024);
-            DWORD bytesRead = 0;
-            bool readError = false;
-            while (!abortFlag) {
-                if (!WinHttpReadData(hRequest, buffer.data(), (DWORD)buffer.size(), &bytesRead)) {
-                    readError = true;
-                    break;
+            if (statusCode >= 300 && statusCode < 400) {
+                // Redirect: read Location and follow it on the next hop.
+                WCHAR locBuf[4096] = { 0 };
+                DWORD locSize = sizeof(locBuf);
+                BOOL locOk = WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
+                        locBuf, &locSize, WINHTTP_NO_HEADER_INDEX);
+                {
+                    std::wstring locDbg = locOk ? std::wstring(L"LOC=") + std::wstring(locBuf) : std::wstring(L"LOC=MISSING");
+                    DebugLogHttp(L"DownloadBuffer-redirect", locDbg, (int)statusCode);
                 }
-                if (bytesRead == 0) {
-                    break; // Normal EOF
+                if (locOk && locBuf[0]) {
+                    std::wstring loc(locBuf);
+                    if (loc.find(L"http://") == 0 || loc.find(L"https://") == 0) {
+                        nextUrl = loc;
+                    } else if (loc.rfind(L"//", 0) == 0) {
+                        nextUrl = scheme + L":" + loc;
+                    } else if (!loc.empty() && loc[0] == L'/') {
+                        nextUrl = scheme + L"://" + host + loc;
+                    } else {
+                        // Relative to current path's directory.
+                        std::wstring base = curUrl;
+                        size_t q = base.find(L'?');
+                        if (q != std::wstring::npos) base = base.substr(0, q);
+                        size_t slash = base.find_last_of(L'/');
+                        if (slash != std::wstring::npos) base = base.substr(0, slash + 1);
+                        nextUrl = base + loc;
+                    }
                 }
-                outData.append(buffer.data(), bytesRead);
+            } else if (statusCode >= 200 && statusCode < 300) {
+                // Final response: read the body.
+                std::vector<char> buffer(64 * 1024);
+                DWORD bytesRead = 0;
+                bool readError = false;
+                while (!abortFlag) {
+                    if (!WinHttpReadData(hRequest, buffer.data(), (DWORD)buffer.size(), &bytesRead)) {
+                        readError = true;
+                        break;
+                    }
+                    if (bytesRead == 0) break; // Normal EOF
+                    outData.append(buffer.data(), bytesRead);
+                }
+                success = !abortFlag && !readError && !outData.empty();
+                if (outCookies) *outCookies = hopCookies;
+                done = true;
+            } else {
+                // Other status (403/404/500...): report it, stop.
+                if (outCookies) *outCookies = hopCookies;
+                done = true;
             }
-            success = !abortFlag && !readError && !outData.empty();
         }
-    }
 
-    WinHttpCloseHandle(hRequest);
-    WinHttpCloseHandle(hConnect);
-    WinHttpCloseHandle(hSession);
-    return success;
+        if (!bSend) {
+            DebugLogHttp(L"DownloadBuffer-sendfail", curUrl, (int)GetLastError());
+        }
+        WinHttpCloseHandle(hRequest);
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+
+        if (done) return success;
+        if (nextUrl.empty()) {
+            // Redirect without a Location (or send/receive failed).
+            if (outStatusCode) *outStatusCode = (int)statusCode;
+            return false;
+        }
+        DebugLogHttp(L"DownloadBuffer-next", curUrl, 0);
+        // Carry Set-Cookie from this hop forward, then follow the redirect
+        // with Referer = the URL we just fetched.
+        if (!hopCookies.empty()) {
+            if (!curCookies.empty()) curCookies += L"; ";
+            curCookies += hopCookies;
+        }
+        curReferer = curUrl;
+        curUrl = nextUrl;
+    }
+    // Too many redirects.
+    return false;
 }
 
 bool HttpEngine::PostBuffer(

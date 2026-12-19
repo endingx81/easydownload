@@ -1,11 +1,26 @@
 #include "LocalServer.h"
+#include "HlsDownloader.h"
 #include "DpiBypassManager.h"
 #include "Settings.h"
 #include <sstream>
 #include <vector>
 #include <iostream>
+#include <fstream>
 
 namespace EasyDownload {
+
+static void DebugLogLocal(const std::string& tag, const std::string& msg) {
+    WCHAR tmpPath[MAX_PATH] = { 0 };
+    GetTempPathW(MAX_PATH, tmpPath);
+    std::wstring logPath = std::wstring(tmpPath) + L"easydownload-debug.log";
+    std::ofstream out(logPath, std::ios::app);
+    if (!out) return;
+    SYSTEMTIME st = { 0 };
+    GetLocalTime(&st);
+    out << "[" << st.wHour << ":" << st.wMinute << ":" << st.wSecond << "] "
+        << tag << " " << msg << "\n";
+    out.flush();
+}
 
 static std::wstring Utf8ToWide(const std::string& str) {
     if (str.empty()) return L"";
@@ -14,6 +29,22 @@ static std::wstring Utf8ToWide(const std::string& str) {
     std::wstring result(sizeNeeded, 0);
     MultiByteToWideChar(CP_UTF8, 0, str.data(), (int)str.size(), &result[0], sizeNeeded);
     return result;
+}
+
+// Case-insensitive header lookup in a raw HTTP request string.
+static std::string GetHeaderValue(const std::string& request, const std::string& name) {
+    std::string lowerReq = request;
+    std::string lowerName = name;
+    for (char& ch : lowerReq) ch = (char)tolower((unsigned char)ch);
+    for (char& ch : lowerName) ch = (char)tolower((unsigned char)ch);
+    std::string key = lowerName + ":";
+    size_t pos = lowerReq.find(key);
+    if (pos == std::string::npos) return "";
+    size_t valStart = pos + key.length();
+    while (valStart < request.size() && (request[valStart] == ' ' || request[valStart] == '\t')) ++valStart;
+    size_t valEnd = request.find("\r\n", valStart);
+    if (valEnd == std::string::npos) valEnd = request.size();
+    return request.substr(valStart, valEnd - valStart);
 }
 
 static std::wstring ExtractJsonString(const std::string& json, const std::string& key) {
@@ -200,8 +231,9 @@ void LocalServer::HandleClient(SOCKET clientSock) {
         // CORS preflight or response header
         std::string corsHeaders =
             "Access-Control-Allow-Origin: *\r\n"
+            "Access-Control-Allow-Private-Network: true\r\n"
             "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-            "Access-Control-Allow-Headers: Content-Type, Authorization\r\n";
+            "Access-Control-Allow-Headers: Content-Type, Authorization, X-Video-Url, X-Segment-Index\r\n";
 
         if (line.rfind("OPTIONS", 0) == 0) {
             std::string res = "HTTP/1.1 200 OK\r\n" + corsHeaders + "Content-Length: 0\r\n\r\n";
@@ -218,7 +250,7 @@ void LocalServer::HandleClient(SOCKET clientSock) {
         } else if (line.find("GET /ping") != std::string::npos || line.find("GET /status") != std::string::npos) {
             bool dpiRunning = DpiBypassManager::Instance().IsRunning();
             int dpiMode = Settings::Instance().GetDpiBypassMode();
-            std::string json = "{\"status\":\"ok\",\"app\":\"EasyDownload\",\"version\":\"1.6.4\",\"dpi_running\":" +
+            std::string json = "{\"status\":\"ok\",\"app\":\"EasyDownload\",\"version\":\"1.8.31\",\"dpi_running\":" +
                                std::string(dpiRunning ? "true" : "false") +
                                ",\"dpi_mode\":" + std::to_string(dpiMode) +
                                ",\"doh_configured\":" + std::string(DpiBypassManager::IsChromeDohConfigured() ? "true" : "false") + "}";
@@ -234,6 +266,7 @@ void LocalServer::HandleClient(SOCKET clientSock) {
             req.url = ExtractJsonString(body, "url");
             req.originalUrl = ExtractJsonString(body, "originalUrl");
             if (req.originalUrl.empty()) req.originalUrl = req.url;
+            req.pageUrl = ExtractJsonString(body, "pageUrl");
             req.filename = ExtractJsonString(body, "filename");
             req.referer = ExtractJsonString(body, "referer");
             req.cookies = ExtractJsonString(body, "cookies");
@@ -268,6 +301,8 @@ void LocalServer::HandleClient(SOCKET clientSock) {
             info.isAudioOnly = (body.find("\"isAudioOnly\":true") != std::string::npos ||
                                 body.find("\"isAudioOnly\":\"true\"") != std::string::npos);
             info.audioFormat = ExtractJsonString(body, "audioFormat");
+            info.playlistContent = ExtractJsonString(body, "playlistContent");
+            info.playlistBaseUrl = ExtractJsonString(body, "playlistBaseUrl");
             if (info.audioFormat.empty()) {
                 info.audioFormat = L"mp3";
             }
@@ -277,6 +312,39 @@ void LocalServer::HandleClient(SOCKET clientSock) {
             }
 
             std::string json = "{\"status\":\"ok\",\"message\":\"Video stream detected\"}";
+            std::string res = "HTTP/1.1 200 OK\r\n" + corsHeaders +
+                              "Content-Type: application/json\r\n"
+                              "Content-Length: " + std::to_string(json.length()) + "\r\n\r\n" + json;
+            send(clientSock, res.data(), (int)res.size(), 0);
+        } else if (line.find("POST /hls-segment") != std::string::npos) {
+            // One HLS segment, fetched by the browser extension (the
+            // edge 403s any non-browser fetch). Binary body; the video
+            // URL and segment index arrive in headers.
+            bodyPos = request.find("\r\n\r\n");
+            std::string body = (bodyPos != std::string::npos) ? (contentLength > 0 ? request.substr(bodyPos + 4, contentLength) : request.substr(bodyPos + 4)) : "";
+            std::string videoUrlA = GetHeaderValue(request, "X-Video-Url");
+            std::string idxA = GetHeaderValue(request, "X-Segment-Index");
+            int segIndex = -1;
+            try { segIndex = std::stoi(idxA); } catch (...) {}
+            if (!videoUrlA.empty() && segIndex >= 0 && !body.empty()) {
+                if (segIndex < 3) {
+                    DebugLogLocal("HLS-SEGMENT", "idx=" + std::to_string(segIndex) + " bytes=" + std::to_string(body.size()));
+                }
+                std::wstring videoUrlW(videoUrlA.begin(), videoUrlA.end());
+                HlsSegmentBridge::Instance().DepositSegment(videoUrlW, segIndex, body);
+            } else {
+                DebugLogLocal("HLS-SEGMENT-BAD", "idx=" + idxA + " bytes=" + std::to_string(body.size()));
+            }
+            std::string json = "{\"status\":\"ok\"}";
+            std::string res = "HTTP/1.1 200 OK\r\n" + corsHeaders +
+                              "Content-Type: application/json\r\n"
+                              "Content-Length: " + std::to_string(json.length()) + "\r\n\r\n" + json;
+            send(clientSock, res.data(), (int)res.size(), 0);
+        } else if (line.find("POST /bridge-log") != std::string::npos) {
+            bodyPos = request.find("\r\n\r\n");
+            std::string body = (bodyPos != std::string::npos) ? (contentLength > 0 ? request.substr(bodyPos + 4, contentLength) : request.substr(bodyPos + 4)) : "";
+            DebugLogLocal("BRIDGE", body);
+            std::string json = "{\"status\":\"ok\"}";
             std::string res = "HTTP/1.1 200 OK\r\n" + corsHeaders +
                               "Content-Type: application/json\r\n"
                               "Content-Length: " + std::to_string(json.length()) + "\r\n\r\n" + json;

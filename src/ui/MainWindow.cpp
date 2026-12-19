@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "../../../common/AiOpenUpdater.h"
 #include "SegmentBar.h"
 #include "NewDownloadDialog.h"
 #include "VideoDownloadDialog.h"
@@ -23,11 +24,46 @@
 #define WM_TRAY_NOTIFY      (WM_APP + 100)
 #define WM_EXT_DOWNLOAD     (WM_APP + 201)
 #define WM_EXT_VIDEO        (WM_APP + 202)
+#define WM_EXPORT_PARTIAL_DONE (WM_APP + 203)
 #define ID_TIMER_UPDATE     1
 
 namespace EasyDownload {
 
+struct ExportPartialResult {
+    bool success{ false };
+    int64_t prefixBytes{ 0 };
+    std::wstring outPath;
+    std::wstring errorMsg;
+};
+
 static const WCHAR* MAIN_CLASS = L"EasyDownloadMainClass";
+
+static void ApplyNewSourceAndResumeTask(
+    const std::shared_ptr<DownloadTask>& task,
+    const std::wstring& newUrl,
+    const std::wstring& originalUrl,
+    const std::wstring& pageUrl,
+    const std::wstring& referer,
+    const std::wstring& cookies,
+    const std::wstring& userAgent,
+    const std::wstring& playlistContent = L"",
+    const std::wstring& playlistBaseUrl = L"",
+    bool isHls = false
+) {
+    task->SetCookies(cookies);
+    if (!userAgent.empty()) task->SetUserAgent(userAgent);
+    if (!referer.empty()) task->SetReferer(referer);
+    task->SetUrl(newUrl);
+    if (!originalUrl.empty()) task->SetOriginalUrl(originalUrl);
+    if (!pageUrl.empty()) task->SetPageUrl(pageUrl);
+    if (isHls) task->SetIsHls(true);
+    if (!playlistContent.empty()) task->SetPlaylistContent(playlistContent);
+    if (!playlistBaseUrl.empty()) task->SetPlaylistBaseUrl(playlistBaseUrl);
+    task->SetErrorMessage(L"");
+    task->SaveResumeState();
+    DownloadManager::Instance().SaveTasks();
+    task->Resume();
+}
 
 MainWindow& MainWindow::Instance() {
     static MainWindow s_instance;
@@ -63,7 +99,7 @@ bool MainWindow::Create() {
     if (!RegisterClassExW(&wc)) return false;
 
     m_dpi = 96;
-    int initW = 920;
+    int initW = 1080;
     int initH = 580;
 
     m_hWnd = CreateWindowExW(
@@ -153,7 +189,7 @@ void MainWindow::InitControls() {
     // Create Toolbar
     m_hToolbar = CreateWindowExW(
         0, TOOLBARCLASSNAMEW, NULL,
-        WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | TBSTYLE_TOOLTIPS | CCS_TOP | CCS_NODIVIDER,
+        WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | TBSTYLE_TOOLTIPS | TBSTYLE_WRAPABLE | CCS_TOP | CCS_NODIVIDER,
         0, 0, 0, 0,
         m_hWnd, (HMENU)100, hInst, NULL
     );
@@ -172,6 +208,7 @@ void MainWindow::InitControls() {
         { I_IMAGENONE, ID_TASK_SETTINGS, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"⚙ 설정" },
         { 0, 0, 0, BTNS_SEP, {0}, 0, 0 },
         { I_IMAGENONE, ID_EXTENSION_INSTALL, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"🧩 크롬 확장 설치" },
+        { I_IMAGENONE, ID_CHECK_UPDATE, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"🔄 업데이트" },
     };
     SendMessage(m_hToolbar, TB_ADDBUTTONS, _countof(buttons), (LPARAM)buttons);
     SendMessage(m_hToolbar, TB_AUTOSIZE, 0, 0);
@@ -196,7 +233,8 @@ void MainWindow::InitControls() {
         { L"남은 시간", 85 },
         { L"상태", 85 },
         { L"분할 수", 60 },
-        { L"URL", 250 },
+        { L"URL", 230 },
+        { L"웹페이지", 200 },
         { L"추가 일시", 130 },
     };
 
@@ -330,8 +368,12 @@ void MainWindow::UpdateTasksRealtime() {
         std::wstring dispUrl = t->GetDisplayUrl();
         ListView_SetItemText(m_hListView, i, 7, (LPWSTR)dispUrl.c_str());
 
-        // Col 8: CreatedAt
-        ListView_SetItemText(m_hListView, i, 8, (LPWSTR)t->GetCreatedAt().c_str());
+        // Col 8: Webpage URL
+        std::wstring dispPageUrl = t->GetDisplayPageUrl();
+        ListView_SetItemText(m_hListView, i, 8, (LPWSTR)dispPageUrl.c_str());
+
+        // Col 9: CreatedAt
+        ListView_SetItemText(m_hListView, i, 9, (LPWSTR)t->GetCreatedAt().c_str());
     }
 
     // Update Status bar
@@ -342,7 +384,11 @@ void MainWindow::UpdateTasksRealtime() {
     SendMessageW(m_hStatusBar, SB_SETTEXTW, 0, (LPARAM)part0.c_str());
     SendMessageW(m_hStatusBar, SB_SETTEXTW, 1, (LPARAM)part1.c_str());
     SendMessageW(m_hStatusBar, SB_SETTEXTW, 2, (LPARAM)part2.c_str());
-    SendMessageW(m_hStatusBar, SB_SETTEXTW, 3, (LPARAM)DpiBypassManager::Instance().GetStatusString().c_str());
+    if (m_exportingPartialCount.load() > 0) {
+        SendMessageW(m_hStatusBar, SB_SETTEXTW, 3, (LPARAM)L"부분 영상 저장 중...");
+    } else {
+        SendMessageW(m_hStatusBar, SB_SETTEXTW, 3, (LPARAM)DpiBypassManager::Instance().GetStatusString().c_str());
+    }
 
     if (!m_isDraggingOrSizing) {
         UpdateSegmentBar();
@@ -465,6 +511,31 @@ void MainWindow::OnImportEgpart() {
     }
 }
 
+namespace {
+// Returns IDC_BTN_RESUME_CONTINUE, IDC_BTN_RESUME_FRESH, or IDCANCEL.
+INT_PTR CALLBACK ResumeChoiceProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+    switch (uMsg) {
+    case WM_INITDIALOG: {
+        const WCHAR* msg = (const WCHAR*)lParam;
+        if (msg) SetDlgItemTextW(hDlg, IDC_LBL_RESUME_MSG, msg);
+        return TRUE;
+    }
+    case WM_COMMAND: {
+        WORD id = LOWORD(wParam);
+        if (id == IDC_BTN_RESUME_CONTINUE || id == IDC_BTN_RESUME_FRESH || id == IDCANCEL) {
+            EndDialog(hDlg, id);
+            return TRUE;
+        }
+        break;
+    }
+    case WM_CLOSE:
+        EndDialog(hDlg, IDCANCEL);
+        return TRUE;
+    }
+    return FALSE;
+}
+} // namespace
+
 void MainWindow::OnStartSelected() {
     auto tasks = DownloadManager::Instance().GetAllTasks();
     std::vector<std::wstring> taskIds;
@@ -474,8 +545,49 @@ void MainWindow::OnStartSelected() {
             taskIds.push_back(tasks[item]->GetId());
         }
     }
+    std::wstring firstStartedId;
     for (const auto& id : taskIds) {
+        auto task = DownloadManager::Instance().GetTask(id);
+        if (!task) continue;
+        TaskStatus st = task->GetStatus();
+        if (st == TaskStatus::Downloading || st == TaskStatus::Connecting) continue;
+
+        bool completedPresent = task->IsCompletedFilePresent();
+        bool resumable = !completedPresent && task->HasResumeData();
+        if (completedPresent || resumable) {
+            std::wstring msg = task->GetFilename() + L"\n\n";
+            if (completedPresent) {
+                msg += L"이미 다운로드가 완료된 파일입니다.\n다시 받으려면 '처음부터 다시 받기'를 누르세요.";
+            } else {
+                int64_t down = task->GetDownloadedBytes();
+                msg += L"이어받을 수 있는 데이터가 있습니다";
+                if (down > 0) {
+                    msg += L" (약 " + std::to_wstring(down / (1024 * 1024)) + L" MB 받음)";
+                }
+                msg += L".\n어떻게 할까요?";
+            }
+            INT_PTR choice = DialogBoxParamW(
+                GetModuleHandle(NULL), MAKEINTRESOURCEW(IDD_RESUME_CHOICE), m_hWnd,
+                ResumeChoiceProc, (LPARAM)msg.c_str());
+            if (choice == IDCANCEL) continue;
+            if (choice == IDC_BTN_RESUME_FRESH) {
+                task->RestartFresh();
+                if (firstStartedId.empty()) firstStartedId = id;
+                continue;
+            }
+            if (completedPresent) continue; // 이어받기 = 완료 파일 유지
+        }
         DownloadManager::Instance().StartTask(id);
+        if (firstStartedId.empty()) firstStartedId = id;
+    }
+    taskIds.clear();
+    if (!firstStartedId.empty()) taskIds.push_back(firstStartedId);
+    // Show the download window on start/restart so progress (and the
+    // 세부사항 log) is visible right away.
+    if (!taskIds.empty()) {
+        if (auto task = DownloadManager::Instance().GetTask(taskIds.front())) {
+            DownloadProgressDialog::Show(m_hWnd, task);
+        }
     }
 }
 
@@ -542,7 +654,8 @@ void MainWindow::OnOpenSelectedBrowser() {
         auto tasks = DownloadManager::Instance().GetAllTasks();
         if (sel < (int)tasks.size()) {
             auto task = tasks[sel];
-            std::wstring openUrl = task->GetOriginalUrl();
+            std::wstring openUrl = task->GetPageUrl();
+            if (openUrl.empty()) openUrl = task->GetOriginalUrl();
             if (openUrl.empty()) openUrl = task->GetUrl();
             if (!openUrl.empty()) {
                 ShellExecuteW(NULL, L"open", openUrl.c_str(), NULL, NULL, SW_SHOWNORMAL);
@@ -556,20 +669,61 @@ void MainWindow::OnCopySelectedUrl() {
     if (sel >= 0) {
         auto tasks = DownloadManager::Instance().GetAllTasks();
         if (sel < (int)tasks.size()) {
-            std::wstring url = tasks[sel]->GetUrl();
-            if (!url.empty() && OpenClipboard(m_hWnd)) {
-                EmptyClipboard();
-                size_t bytes = (url.length() + 1) * sizeof(WCHAR);
-                HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-                if (hMem) {
-                    memcpy(GlobalLock(hMem), url.c_str(), bytes);
-                    GlobalUnlock(hMem);
-                    SetClipboardData(CF_UNICODETEXT, hMem);
-                }
-                CloseClipboard();
-            }
+            CopyTextToClipboard(m_hWnd, tasks[sel]->GetUrl());
         }
     }
+}
+
+void MainWindow::OnCopySelectedPageUrl() {
+    int sel = ListView_GetNextItem(m_hListView, -1, LVNI_SELECTED);
+    if (sel >= 0) {
+        auto tasks = DownloadManager::Instance().GetAllTasks();
+        if (sel < (int)tasks.size()) {
+            std::wstring pageUrl = tasks[sel]->GetPageUrl();
+            if (pageUrl.empty()) pageUrl = tasks[sel]->GetOriginalUrl();
+            if (pageUrl.empty()) pageUrl = tasks[sel]->GetUrl();
+            CopyTextToClipboard(m_hWnd, pageUrl);
+        }
+    }
+}
+
+void MainWindow::OnExportPartialVideo() {
+    int sel = ListView_GetNextItem(m_hListView, -1, LVNI_SELECTED);
+    if (sel < 0) return;
+    auto tasks = DownloadManager::Instance().GetAllTasks();
+    if (sel >= (int)tasks.size()) return;
+
+    auto task = tasks[sel];
+    std::wstring savePath = task->GetSavePath();
+    if (savePath.empty() || !PathFileExistsW(savePath.c_str())) {
+        MessageBoxW(m_hWnd, L"디스크에 저장된 다운로드 파일이 아직 없습니다.", L"받은 부분만 영상 저장", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+
+    int64_t prefixBytes = DownloadManager::Instance().GetContiguousDownloadedPrefix(task);
+    if (prefixBytes <= 1024) {
+        MessageBoxW(m_hWnd, L"0바이트부터 연속으로 수신된 앞부분 영상 데이터가 부족합니다.", L"받은 부분만 영상 저장", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+
+    size_t dotPos = savePath.find_last_of(L".\\/");
+    std::wstring baseNoExt = (dotPos != std::wstring::npos && savePath[dotPos] == L'.') ? savePath.substr(0, dotPos) : savePath;
+    std::wstring outPath = DownloadManager::Instance().GenerateUniqueSavePath(baseNoExt + L"_partial.mp4");
+
+    m_exportingPartialCount++;
+    if (m_hStatusBar) {
+        SendMessageW(m_hStatusBar, SB_SETTEXTW, 3, (LPARAM)L"부분 영상 저장 중...");
+    }
+
+    HWND hMain = m_hWnd;
+    std::thread([this, hMain, savePath, prefixBytes, outPath]() {
+        auto pRes = new ExportPartialResult();
+        pRes->prefixBytes = prefixBytes;
+        pRes->outPath = outPath;
+        pRes->success = HlsDownloader::ExportPartialVideo(savePath, prefixBytes, outPath, pRes->errorMsg);
+        m_exportingPartialCount--;
+        PostMessageW(hMain, WM_EXPORT_PARTIAL_DONE, (WPARAM)pRes, 0);
+    }).detach();
 }
 
 void MainWindow::OnShowSelectedInfo() {
@@ -589,6 +743,7 @@ void MainWindow::OnShowSelectedInfo() {
 
 void MainWindow::OnSettings() {
     SettingsDialog::Show(m_hWnd);
+    UpdateDpiBypassUi();
 }
 
 void MainWindow::OnInstallExtension() {
@@ -626,6 +781,11 @@ void MainWindow::OnToggleDpiBypass() {
 }
 
 void MainWindow::UpdateDpiBypassUi() {
+    bool running = DpiBypassManager::Instance().IsRunning();
+    HMENU hMenu = GetMenu(m_hWnd);
+    if (hMenu) {
+        CheckMenuItem(hMenu, ID_DPI_BYPASS_TOGGLE, MF_BYCOMMAND | (running ? MF_CHECKED : MF_UNCHECKED));
+    }
     SendMessageW(m_hStatusBar, SB_SETTEXTW, 3, (LPARAM)DpiBypassManager::Instance().GetStatusString().c_str());
 }
 
@@ -721,6 +881,8 @@ LRESULT MainWindow::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
         case ID_TASK_OPEN_FILE: OnOpenSelectedFile(); break;
         case ID_TASK_OPEN_BROWSER: OnOpenSelectedBrowser(); break;
         case ID_TASK_COPY_URL: OnCopySelectedUrl(); break;
+        case ID_TASK_COPY_PAGE_URL: OnCopySelectedPageUrl(); break;
+        case ID_TASK_EXPORT_PARTIAL: OnExportPartialVideo(); break;
         case ID_TASK_SHOW_INFO: OnShowSelectedInfo(); break;
         case ID_TASK_SETTINGS: OnSettings(); break;
         case ID_EXTENSION_INSTALL: OnInstallExtension(); break;
@@ -734,8 +896,11 @@ LRESULT MainWindow::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
         case ID_TRAY_EXIT:
             DestroyWindow(m_hWnd);
             break;
+        case ID_CHECK_UPDATE:
+            AiOpenUpdater::CheckAndUpdateAsync(m_hWnd, L"easydownload", L"EasyDownload", APP_VERSION_STR);
+            break;
         case ID_ABOUT:
-            MessageBoxW(m_hWnd, L"EasyDownload v1.6.4\n\n초고속 멀티스레드 분할 다운로드 가속기\n크롬 확장 연동 및 비디오/오디오 스트림 다운로더\nYouTube 동영상 및 MP3/M4A 음원 초고속 추출\nChrome 보안 DNS(DoH) & DPI 차단 우회 내장",
+            MessageBoxW(m_hWnd, L"EasyDownload v" APP_VERSION_STR L"\n\n초고속 멀티스레드 분할 다운로드 가속기\n크롬 확장 연동 및 비디오/오디오 스트림 다운로더\nYouTube 동영상 및 MP3/M4A 음원 초고속 추출\nChrome 보안 DNS(DoH) & DPI 차단 우회 내장",
                 L"EasyDownload 정보", MB_OK | MB_ICONINFORMATION);
             break;
         }
@@ -796,14 +961,18 @@ LRESULT MainWindow::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                     }
 
                     HMENU hMenu = CreatePopupMenu();
+                    auto tasksSnapshot = DownloadManager::Instance().GetAllTasks();
+                    bool isDone = (hit < (int)tasksSnapshot.size() && tasksSnapshot[hit]->GetStatus() == TaskStatus::Completed);
                     AppendMenuW(hMenu, MF_STRING, ID_TASK_START, L"시작 / 재시작(&S)");
                     AppendMenuW(hMenu, MF_STRING, ID_TASK_PAUSE, L"다운로드 중단(&P)");
                     AppendMenuW(hMenu, MF_STRING, ID_TASK_DELETE, L"삭제(&D)");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
                     AppendMenuW(hMenu, MF_STRING, ID_TASK_OPEN_FILE, L"열기(&O)");
                     AppendMenuW(hMenu, MF_STRING, ID_TASK_OPEN_FOLDER, L"폴더 열기(&F)");
+                    AppendMenuW(hMenu, MF_STRING | (isDone ? MF_GRAYED : 0), ID_TASK_EXPORT_PARTIAL, L"🎬 받은 부분만 영상 저장(&E)");
                     AppendMenuW(hMenu, MF_STRING, ID_TASK_OPEN_BROWSER, L"🌐 브라우저에서 열기 (인간 확인 / 웹페이지 방문)(&W)");
                     AppendMenuW(hMenu, MF_STRING, ID_TASK_COPY_URL, L"다운로드 주소 복사(&C)");
+                    AppendMenuW(hMenu, MF_STRING, ID_TASK_COPY_PAGE_URL, L"웹페이지 주소 복사(&G)");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
                     AppendMenuW(hMenu, MF_STRING, ID_TASK_SHOW_INFO, L"다운로드 정보 / 진행 창(&I)...");
 
@@ -827,7 +996,8 @@ LRESULT MainWindow::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
 
             std::wstring fname = HttpEngine::SanitizeFilename(req->filename, 50);
             bool isYouTube = (req->url.find(L"youtube.com/") != std::wstring::npos || req->url.find(L"youtu.be/") != std::wstring::npos);
-            bool isHls = (req->url.find(L".m3u8") != std::wstring::npos) || req->isVideo || isYouTube;
+            bool isHls = (req->url.find(L".m3u8") != std::wstring::npos) || req->isVideo || isYouTube ||
+                         (req->url.find(L"play.javideo.net/v/") != std::wstring::npos);
 
             if (isYouTube) {
                 if (fname.empty() || fname == L"download_file" || fname == L".mp4" || HttpEngine::IsGenericFilename(fname)) {
@@ -865,32 +1035,31 @@ LRESULT MainWindow::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
             WCHAR combined[MAX_PATH] = { 0 };
             PathCombineW(combined, baseDir.c_str(), fname.c_str());
 
-            // Human-help reuse: the extension sent URL+cookies for a task that already
-            // failed on Cloudflare (user completed the check in the browser).
-            // Retry THAT task with the new cookies instead of creating a duplicate.
+            // Reuse any existing paused/error task matching this URL, PikPak (fileid+category),
+            // or destination .egpart path so re-downloading refreshes the signed URL and resumes
+            // only un-downloaded chunk ranges instead of creating a "(1)" duplicate.
             {
                 std::wstring reqOrig = !req->originalUrl.empty() ? req->originalUrl : req->url;
-                auto tasks = DownloadManager::Instance().GetAllTasks();
-                for (auto& t : tasks) {
-                    if (t->GetStatus() != TaskStatus::Error) continue;
-                    std::wstring err = t->GetErrorMessage();
-                    if (err.find(L"Cloudflare") == std::wstring::npos) continue;
-                    std::wstring tOrig = t->GetOriginalUrl();
-                    std::wstring tUrl = t->GetUrl();
-                    bool same = (!tOrig.empty() && (tOrig == reqOrig || tOrig == req->url || tOrig == req->referer)) ||
-                                (!tUrl.empty() && (tUrl == reqOrig || tUrl == req->url || tUrl == req->referer));
-                    if (!same) continue;
-                    t->SetCookies(req->cookies);
-                    if (!req->userAgent.empty()) t->SetUserAgent(req->userAgent);
-                    if (!req->referer.empty()) t->SetReferer(req->referer);
-                    t->SetUrl(req->url);
-                    if (!req->originalUrl.empty()) t->SetOriginalUrl(req->originalUrl);
-                    if (!fname.empty() && fname != L"download.bin") t->SetFilename(fname);
-                    t->SetSavePath(combined);
-                    t->SetErrorMessage(L"");
-                    t->Resume();
+                auto existing = DownloadManager::Instance().FindResumableTask(req->url, combined, reqOrig);
+                if (!existing) {
+                    // Legacy Cloudflare-blocked task fallback matching referer
+                    auto tasks = DownloadManager::Instance().GetAllTasks();
+                    for (auto& t : tasks) {
+                        if (t->GetStatus() != TaskStatus::Error) continue;
+                        if (t->GetErrorMessage().find(L"Cloudflare") == std::wstring::npos) continue;
+                        std::wstring tOrig = t->GetOriginalUrl();
+                        std::wstring tUrl = t->GetUrl();
+                        if ((!tOrig.empty() && tOrig == req->referer) || (!tUrl.empty() && tUrl == req->referer)) {
+                            existing = t;
+                            break;
+                        }
+                    }
+                }
+                if (existing) {
+                    std::wstring reqPage = !req->pageUrl.empty() ? req->pageUrl : req->referer;
+                    ApplyNewSourceAndResumeTask(existing, req->url, req->originalUrl, reqPage, req->referer, req->cookies, req->userAgent);
                     RefreshTasksList();
-                    DownloadProgressDialog::Show(m_hWnd, t);
+                    DownloadProgressDialog::Show(m_hWnd, existing);
                     delete req;
                     return 0;
                 }
@@ -907,9 +1076,11 @@ LRESULT MainWindow::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                 }
             }
 
+            std::wstring reqPage = !req->pageUrl.empty() ? req->pageUrl : req->referer;
             auto task = DownloadManager::Instance().AddTask(
                 req->url, combined, req->referer, req->cookies, 8, true, false,
-                dependsOnId, req->userAgent, req->originalUrl, req->isAudioOnly, req->audioFormat
+                dependsOnId, req->userAgent, req->originalUrl, req->isAudioOnly, req->audioFormat,
+                L"", L"", reqPage
             );
             if (task && !req->group.empty()) {
                 m_groupLastTaskId[req->group] = task->GetId();
@@ -931,11 +1102,17 @@ LRESULT MainWindow::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
             ForceForegroundWindow(m_hWnd);
 
             std::wstring fname = HttpEngine::SanitizeFilename(info->title, 50);
-            bool isHls = (info->type == L"hls") ||
+            // javideo.net: manifest URL has no .m3u8 and extension sends type "HLS"
+            // (uppercase) - the old case-sensitive == L"hls" check missed it,
+            // so the stream was treated as a regular file download and failed.
+            std::wstring typeLower = info->type;
+            for (auto& c : typeLower) c = (wchar_t)towlower(c);
+            bool isHls = (typeLower == L"hls") ||
                          (info->videoUrl.find(L".m3u8") != std::wstring::npos) ||
                          (info->videoUrl.find(L"playlist.txt") != std::wstring::npos) ||
                          (info->videoUrl.find(L"index.txt") != std::wstring::npos) ||
-                         (info->videoUrl.find(L"master.txt") != std::wstring::npos);
+                         (info->videoUrl.find(L"master.txt") != std::wstring::npos) ||
+                         (info->videoUrl.find(L"play.javideo.net/v/") != std::wstring::npos);
 
             if (fname.empty() || fname == L"download_file" || fname == L".mp4" || HttpEngine::IsGenericFilename(fname)) {
                 std::wstring pageOrRef = !info->pageUrl.empty() ? info->pageUrl : info->referer;
@@ -988,9 +1165,25 @@ LRESULT MainWindow::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
             if (isYouTube) {
                 info->videoUrl = HlsDownloader::CleanYouTubeUrl(info->videoUrl);
             }
+
+            // If an interrupted/paused task already exists for the same file (e.g. PikPak rotating
+            // signed URL with same fileid+category or matching .egpart file), update it with the
+            // new URL/headers and resume ONLY the un-downloaded chunks.
+            std::wstring vidPage = !info->pageUrl.empty() ? info->pageUrl : info->referer;
+            if (!isYouTube) {
+                if (auto existing = DownloadManager::Instance().FindResumableTask(info->videoUrl, combined, vidPage)) {
+                    ApplyNewSourceAndResumeTask(existing, info->videoUrl, L"", vidPage, info->referer, info->cookies, L"",
+                                                info->playlistContent, info->playlistBaseUrl, isHls);
+                    RefreshTasksList();
+                    DownloadProgressDialog::Show(m_hWnd, existing);
+                    delete info;
+                    return 0;
+                }
+            }
+
             auto task = DownloadManager::Instance().AddTask(
                 info->videoUrl, combined, info->referer, info->cookies, 8, true, isHls,
-                L"", L"", L"", info->isAudioOnly, info->audioFormat
+                L"", L"", L"", info->isAudioOnly, info->audioFormat, info->playlistContent, info->playlistBaseUrl, vidPage
             );
             if (task) {
                 if (isYouTube) {
@@ -1002,6 +1195,23 @@ LRESULT MainWindow::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                 DownloadProgressDialog::Show(m_hWnd, task);
             }
             delete info;
+        }
+        return 0;
+    }
+    case WM_EXPORT_PARTIAL_DONE: {
+        auto pRes = (ExportPartialResult*)wParam;
+        UpdateDpiBypassUi();
+        if (pRes) {
+            if (pRes->success) {
+                std::wstring msg = L"받은 앞부분(" + FormatBytes(pRes->prefixBytes) + L")만 재생 가능한 영상으로 저장했습니다!\n\n"
+                                   L"저장 위치: " + pRes->outPath + L"\n\n지금 바로 영상을 재생하시겠습니까?";
+                if (MessageBoxW(m_hWnd, msg.c_str(), L"부분 영상 저장 완료", MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+                    ShellExecuteW(NULL, L"open", pRes->outPath.c_str(), NULL, NULL, SW_SHOWNORMAL);
+                }
+            } else {
+                MessageBoxW(m_hWnd, pRes->errorMsg.c_str(), L"부분 영상 저장 실패", MB_OK | MB_ICONWARNING);
+            }
+            delete pRes;
         }
         return 0;
     }

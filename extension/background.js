@@ -169,9 +169,9 @@ function cleanPageTitle(rawTitle, maxLen = 50) {
   let title = rawTitle.trim();
   // Strip trailing extension if any (.html, .m3u8, .mp4, .ts)
   title = title.replace(/\.(html?|m3u8|mp4|ts|mkv|webm)$/i, "");
-  // Strip site branding suffixes only at the end (e.g. " - SupJav", " | YouTube")
-  title = title.replace(/\s*[-|_|–—|\|]\s*(SupJav|JavDB|MissAV|YouTube|FC2|Dailymotion|Vimeo|Twitch|Bilibili|XVIDEOS|Pornhub|SpankBang|AV01\.tv|AV01\.media|AV01)\s*$/i, "");
-  title = title.replace(/^(AV01\.tv|AV01\.media|AV01)\s*[-|_|–—|\|]\s*/i, "");
+  // Strip site branding suffixes only at the end (e.g. " - SupJav", " | YouTube", " — 123AV", " | PikPak Cloud")
+  title = title.replace(/\s*[-|_|–—|\|]\s*(SupJav|JavDB|MissAV|123AV|YouTube|FC2|Dailymotion|Vimeo|Twitch|Bilibili|XVIDEOS|Pornhub|SpankBang|AV01\.tv|AV01\.media|AV01|PikPak(?:\s+Cloud)?)\s*$/i, "");
+  title = title.replace(/^(AV01\.tv|AV01\.media|AV01|123AV)\s*[-|_|–—|\|]\s*/i, "");
   // Replace illegal filename characters
   title = title.replace(/[\\/:*?"<>|]/g, "_");
   // Collapse whitespace
@@ -193,10 +193,12 @@ function isGenericStreamTitle(title) {
     "웹 비디오", "웹 동영상", "동영상 스트림", "video", "video_stream",
     "video_download", "stream", "player", "embed", "index", "master",
     "playlist", "chunklist", "download_file", "동영상", "download",
+    "recently saved", "pikpak cloud", "pikpak", "최근 저장", "내 파일", "my files",
     "高品質な無料av動画のストリーミング"
   ];
   if (genericList.includes(t)) return true;
-  if (/^(index|master|playlist|chunklist|stream|seg|segment)[-_0-9a-z]*/i.test(t)) {
+  if (/^(index|master|playlist|chunklist|stream|seg|segment)[-_0-9a-z]*/i.test(t) ||
+      /^(recently saved|shared by\b|pikpak)/i.test(t)) {
     return true;
   }
   return false;
@@ -220,7 +222,7 @@ function extractSlugFromUrl(urlStr) {
   }
 }
 
-async function getBestTitleForTab(tabId, fallbackTitle, streamUrl) {
+async function getBestTitleForTab(tabId, fallbackTitle, streamUrl, preferFallback = false) {
   let title = "";
   let tabUrl = "";
   if (tabId && tabId > 0) {
@@ -231,6 +233,9 @@ async function getBestTitleForTab(tabId, fallbackTitle, streamUrl) {
         if (tab.url) tabUrl = tab.url;
       }
     } catch (e) {}
+  }
+  if (preferFallback && fallbackTitle && !isGenericStreamTitle(fallbackTitle)) {
+    return cleanPageTitle(fallbackTitle);
   }
   if (!title || isGenericStreamTitle(title)) {
     if (fallbackTitle && !isGenericStreamTitle(fallbackTitle)) {
@@ -414,8 +419,18 @@ async function handleDownloadIntercept(item) {
     console.warn("[EasyDownload] Cookie extraction warning:", e);
   }
 
-  // Ensure Referer is present: fallback to root domain if referrer was missing
+  // Ensure Referer is present and capture the current webpage URL for revisiting later
   let referer = item.referrer || "";
+  let pageUrl = "";
+  try {
+    const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (activeTab && activeTab.url && /^https?:\/\//i.test(activeTab.url)) {
+      pageUrl = cleanYouTubeUrl(activeTab.url);
+    }
+  } catch (e) {}
+  if (!pageUrl && item.referrer && /^https?:\/\//i.test(item.referrer)) {
+    pageUrl = item.referrer;
+  }
   if (!referer) {
     try {
       const u = new URL(targetUrl);
@@ -463,6 +478,7 @@ async function handleDownloadIntercept(item) {
     const payload = {
       url: targetUrl,
       originalUrl: origUrl,
+      pageUrl: pageUrl || origUrl,
       filename: resolvedFilename,
       referer: referer,
       cookies: cookiesStr,
@@ -540,7 +556,10 @@ async function parseM3u8Variants(url, baseTitle, tabId, refererUrl) {
       headers["Origin"] = "https://www.av01.media";
       if (!headers["Referer"]) headers["Referer"] = "https://www.av01.media/";
     }
-    const res = await fetch(url, { headers });
+    // javideo.net: manifest fetch needs cookies (cf_clearance) to pass Cloudflare
+    const fetchOpts = { headers };
+    if (url.includes("play.javideo.net/v/")) fetchOpts.credentials = "include";
+    const res = await fetch(url, fetchOpts);
     if (!res.ok) return;
     const text = await res.text();
     if (!text.includes("#EXT-X-STREAM-INF")) {
@@ -702,11 +721,19 @@ async function parseM3u8Variants(url, baseTitle, tabId, refererUrl) {
       if (!tabVideos.has(tabId)) tabVideos.set(tabId, []);
       const list = tabVideos.get(tabId);
       for (const v of variants) {
-        if (!list.some(existing => existing.url === v.url)) {
+        const existingIdx = list.findIndex(existing => existing.url === v.url);
+        if (existingIdx === -1) {
           list.push(v);
           chrome.tabs.sendMessage(tabId, {
             action: "streamDetected",
             stream: v,
+            count: list.length
+          }).catch(() => {});
+        } else if (!list[existingIdx].resolution && v.resolution) {
+          list[existingIdx] = { ...list[existingIdx], ...v };
+          chrome.tabs.sendMessage(tabId, {
+            action: "streamDetected",
+            stream: list[existingIdx],
             count: list.length
           }).catch(() => {});
         }
@@ -717,6 +744,60 @@ async function parseM3u8Variants(url, baseTitle, tabId, refererUrl) {
   } catch (e) {
     console.debug("[EasyDownload] M3U8 parse failed:", e);
   }
+}
+
+// Track actual Referer header sent for requests (crucial for cross-origin embed iframes
+// such as 123av -> sadie-shop.site -> freebold*.site where CDN 403s top-level tab URL)
+const requestReferers = new Map(); // requestId -> referer
+try {
+  chrome.webRequest.onSendHeaders.addListener(
+    (details) => {
+      if (details.tabId < 0 || !details.requestHeaders) return;
+      for (const h of details.requestHeaders) {
+        if (h.name.toLowerCase() === "referer" && h.value) {
+          requestReferers.set(details.requestId, h.value);
+          if (requestReferers.size > 500) {
+            const firstKey = requestReferers.keys().next().value;
+            requestReferers.delete(firstKey);
+          }
+          break;
+        }
+      }
+    },
+    { urls: ["<all_urls>"] },
+    ["requestHeaders", "extraHeaders"]
+  );
+} catch (e) {
+  console.warn("[EasyDownload] onSendHeaders extraHeaders unavailable:", e);
+}
+
+// Unwrap & classify PikPak direct / transcoded stream URLs
+function extractPikPakStreamInfo(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  try {
+    let target = rawUrl;
+    const parsed = new URL(rawUrl);
+    if (parsed.hostname.includes("mypikpak.com") && parsed.pathname.includes("/ts_downloader")) {
+      const inner = parsed.searchParams.get("url");
+      if (inner && /^https?:\/\//i.test(inner)) {
+        target = inner;
+      }
+    }
+    const targetUrl = new URL(target);
+    if (/^dl-[^.]+\.mypikpak\.com$/i.test(targetUrl.hostname) && targetUrl.pathname.startsWith("/download")) {
+      const category = (targetUrl.searchParams.get("category") || "").toLowerCase();
+      const fileId = targetUrl.searchParams.get("fileid") || "";
+      const fBytes = parseInt(targetUrl.searchParams.get("f") || "0", 10);
+      const isOriginal = category === "original";
+      return {
+        resolvedUrl: target,
+        dedupKey: fileId ? `pikpak:${fileId}:${category || "default"}` : "",
+        quality: isOriginal ? "원본 MP4" : "고화질 MP4",
+        size: fBytes > 0 ? formatBytes(fBytes) : ""
+      };
+    }
+  } catch (e) {}
+  return null;
 }
 
 // Video Stream Sniffer via WebRequest
@@ -775,14 +856,39 @@ chrome.webRequest.onResponseStarted.addListener(
     let isAudio = false;
     let type = "video";
     let detectedAudioFormat = "mp3";
+    let targetStreamUrl = details.url;
+    let pikPakInfo = extractPikPakStreamInfo(details.url);
+    let clen = 0;
+    let rangeTotalLen = 0;
+
+    if (details.responseHeaders) {
+      for (const h of details.responseHeaders) {
+        const hname = h.name.toLowerCase();
+        if (hname === "content-length") {
+          clen = parseInt(h.value, 10) || 0;
+        } else if (hname === "content-range") {
+          const m = String(h.value || "").match(/\/(\d+)\s*$/);
+          if (m) rangeTotalLen = parseInt(m[1], 10) || 0;
+        }
+      }
+    }
+    const effectiveLen = Math.max(clen, rangeTotalLen);
 
     const isPlaylist = url.includes(".m3u8") ||
                        url.includes("/playlist.txt") ||
                        url.includes("/index.txt") ||
                        url.includes("/master.txt") ||
-                       (url.includes(".txt") && (url.includes("/hls/") || url.includes("/stream/")));
+                       (url.includes(".txt") && (url.includes("/hls/") || url.includes("/stream/"))) ||
+                       // javideo.net: HLS manifest at extension-less /v/{token} (play.javideo.net)
+                       url.includes("play.javideo.net/v/") ||
+                       // javhd.today: manifest at embed_serverNN.php?pl=HASH
+                       (url.includes("embed_server") && url.includes("pl="));
 
-    if (isPlaylist) {
+    if (pikPakInfo) {
+      isVideo = true;
+      type = "MP4 Video";
+      targetStreamUrl = pikPakInfo.resolvedUrl;
+    } else if (isPlaylist) {
       isVideo = true;
       type = "HLS Stream (M3U8)";
     } else if (url.includes(".mpd")) {
@@ -798,23 +904,20 @@ chrome.webRequest.onResponseStarted.addListener(
       detectedAudioFormat = m ? m[1].toLowerCase() : "mp3";
       type = `${detectedAudioFormat.toUpperCase()} Audio`;
     } else if (details.responseHeaders) {
-      let clen = 0;
       let ctype = "";
       for (const h of details.responseHeaders) {
-        const hname = h.name.toLowerCase();
-        if (hname === "content-type") {
+        if (h.name.toLowerCase() === "content-type") {
           ctype = h.value.toLowerCase();
-        } else if (hname === "content-length") {
-          clen = parseInt(h.value) || 0;
+          break;
         }
       }
 
       if (ctype.includes("application/vnd.apple.mpegurl") || ctype.includes("application/x-mpegurl")) {
         isVideo = true;
         type = "HLS Stream (M3U8)";
-      } else if (ctype.startsWith("video/") && clen > 500 * 1024) {
+      } else if (ctype.startsWith("video/") && effectiveLen > 500 * 1024) {
         isVideo = true;
-        type = ctype.replace("video/", "").toUpperCase() + " Video";
+        type = ctype.replace("video/", "").split(";")[0].trim().toUpperCase() + " Video";
       } else if (ctype.startsWith("audio/")) {
         isAudio = true;
         let sub = ctype.replace("audio/", "").split(";")[0].trim().toLowerCase();
@@ -825,7 +928,7 @@ chrome.webRequest.onResponseStarted.addListener(
         else if (sub.includes("ogg") || sub.includes("opus")) detectedAudioFormat = "ogg";
         else detectedAudioFormat = "mp3";
         type = `${detectedAudioFormat.toUpperCase()} Audio`;
-      } else if (clen > 5 * 1024 * 1024 && (ctype.includes("octet-stream") || ctype.includes("binary")) &&
+      } else if (effectiveLen > 5 * 1024 * 1024 && (ctype.includes("octet-stream") || ctype.includes("binary")) &&
                  (url.includes("video") || url.includes("stream") || url.includes("media") || url.includes("play"))) {
         isVideo = true;
         type = "Media Stream";
@@ -833,43 +936,56 @@ chrome.webRequest.onResponseStarted.addListener(
     }
 
     if (isVideo || isAudio) {
+      const capturedReqReferer = requestReferers.get(details.requestId) || "";
+      requestReferers.delete(details.requestId);
+
       if (!tabVideos.has(details.tabId)) {
         tabVideos.set(details.tabId, []);
       }
       const list = tabVideos.get(details.tabId);
-      // Avoid duplicates
-      if (!list.some(v => v.url === details.url)) {
+      const pikPakKey = pikPakInfo ? pikPakInfo.dedupKey : "";
+      // Avoid duplicates (same URL or same PikPak fileId+category)
+      if (!list.some(v => v.url === targetStreamUrl || (pikPakKey && v.dedupKey === pikPakKey))) {
         let title = isAudio ? "오디오 스트림" : "동영상 스트림";
-        let tabReferer = "";
+        let tabUrl = "";
         try {
           const tab = await chrome.tabs.get(details.tabId);
           if (tab && tab.title) title = cleanPageTitle(tab.title);
-          if (tab && tab.url) tabReferer = tab.url;
+          if (tab && tab.url) tabUrl = tab.url;
         } catch (e) {}
 
+        // For cross-origin embed iframes (details.frameId !== 0), prefer actual request Referer
+        // or details.initiator origin over top-level tab.url (e.g. 123av iframe referer).
+        let streamReferer = capturedReqReferer;
+        if (!streamReferer && details.frameId !== 0 && details.initiator && details.initiator !== "null") {
+          streamReferer = details.initiator.endsWith("/") ? details.initiator : `${details.initiator}/`;
+        }
+        if (!streamReferer) {
+          streamReferer = details.documentUrl || tabUrl;
+        }
+
         if (!title || isGenericStreamTitle(title)) {
-          const slug = extractSlugFromUrl(tabReferer);
+          const slug = extractSlugFromUrl(tabUrl || streamReferer);
           if (slug) title = slug;
         }
         if (!title) title = isAudio ? "오디오 스트림" : "동영상 스트림";
 
-        let fileSizeStr = "";
-        if (details.responseHeaders) {
-          for (const h of details.responseHeaders) {
-            if (h.name.toLowerCase() === "content-length") {
-              const cl = parseInt(h.value);
-              if (cl > 0) fileSizeStr = formatBytes(cl);
-              break;
-            }
-          }
+        let fileSizeStr = (pikPakInfo && pikPakInfo.size) ? pikPakInfo.size : "";
+        if (!fileSizeStr && effectiveLen > 0) {
+          fileSizeStr = formatBytes(effectiveLen);
         }
 
+        const qualityLabel = pikPakInfo
+          ? pikPakInfo.quality
+          : (isAudio ? `🎵 ${detectedAudioFormat.toUpperCase()} 오디오` : type.replace(" Video", "").replace(" Stream", ""));
+
         const streamInfo = {
-          url: details.url,
-          referer: tabReferer,
+          url: targetStreamUrl,
+          dedupKey: pikPakKey,
+          referer: streamReferer,
           type: type,
           title: title,
-          quality: isAudio ? `🎵 ${detectedAudioFormat.toUpperCase()} 오디오` : type.replace(" Video", "").replace(" Stream", ""),
+          quality: qualityLabel,
           size: fileSizeStr,
           bitrate: "",
           isAudioOnly: isAudio,
@@ -891,9 +1007,11 @@ chrome.webRequest.onResponseStarted.addListener(
 
         // If HLS playlist, automatically parse sub-qualities (1080p, 720p, etc.)
         if (isPlaylist) {
-          parseM3u8Variants(details.url, title, details.tabId, tabReferer);
+          parseM3u8Variants(targetStreamUrl, title, details.tabId, streamReferer);
         }
       }
+    } else {
+      requestReferers.delete(details.requestId);
     }
   },
   { urls: ["<all_urls>"] },
@@ -946,6 +1064,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         body: JSON.stringify({
           url: targetUrl,
           originalUrl: targetUrl,
+          pageUrl: (tab && tab.url) ? cleanYouTubeUrl(tab.url) : "",
           filename: "",
           referer: tab ? tab.url : "",
           cookies: cookiesStr,
@@ -978,9 +1097,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.stream && msg.stream.url) {
       if (!tabVideos.has(currentTabId)) tabVideos.set(currentTabId, []);
       const list = tabVideos.get(currentTabId);
-      const existing = list.find(s => s.url === msg.stream.url);
+      const dedupKey = msg.stream.dedupKey || "";
+      const existing = list.find(s => s.url === msg.stream.url || (dedupKey && s.dedupKey === dedupKey));
       if (existing) {
         let changed = false;
+        if (msg.stream.preferTitle && msg.stream.title && existing.title !== msg.stream.title) {
+          existing.title = msg.stream.title;
+          existing.preferTitle = true;
+          changed = true;
+        } else if (msg.stream.title && !existing.preferTitle && isGenericStreamTitle(existing.title) && !isGenericStreamTitle(msg.stream.title)) {
+          existing.title = msg.stream.title;
+          changed = true;
+        }
         if (msg.stream.duration && !existing.duration) {
           existing.duration = msg.stream.duration;
           existing.durationStr = msg.stream.durationStr || formatDuration(msg.stream.duration);
@@ -994,6 +1122,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           existing.size = msg.stream.size;
           changed = true;
         }
+        if (msg.stream.playlistContent && !existing.playlistContent) {
+          existing.playlistContent = msg.stream.playlistContent;
+          changed = true;
+        }
+        if (msg.stream.playlistBaseUrl && !existing.playlistBaseUrl) {
+          existing.playlistBaseUrl = msg.stream.playlistBaseUrl;
+          changed = true;
+        }
         if (changed) {
           chrome.tabs.sendMessage(currentTabId, {
             action: "streamDetected",
@@ -1004,10 +1140,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ success: true });
         return true;
       }
-      if (!list.some(s => s.url === msg.stream.url)) {
+      if (!list.some(s => s.url === msg.stream.url || (dedupKey && s.dedupKey === dedupKey))) {
         (async () => {
-          let bestTitle = await getBestTitleForTab(currentTabId, msg.stream.title, msg.stream.url);
+          let bestTitle = await getBestTitleForTab(currentTabId, msg.stream.title, msg.stream.url, !!msg.stream.preferTitle);
           msg.stream.title = bestTitle;
+          if (!msg.stream.referer && sender) {
+            if (sender.origin && sender.origin !== "null") {
+              msg.stream.referer = `${sender.origin}/`;
+            } else if (sender.url) {
+              msg.stream.referer = sender.url;
+            }
+          }
           if (msg.stream.duration && !msg.stream.durationStr) {
             msg.stream.durationStr = formatDuration(msg.stream.duration);
           }
@@ -1023,9 +1166,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             count: list.length
           }).catch(() => {});
 
-          if (msg.stream.url.includes(".m3u8")) {
-            const tabReferer = (sender && sender.tab) ? sender.tab.url : "";
-            parseM3u8Variants(msg.stream.url, bestTitle, currentTabId, tabReferer);
+          if (msg.stream.url.includes(".m3u8") || msg.stream.url.includes("play.javideo.net/v/")) {
+            const frameReferer = msg.stream.referer || ((sender && sender.url) ? sender.url : "");
+            parseM3u8Variants(msg.stream.url, bestTitle, currentTabId, frameReferer);
           }
         })();
       }
@@ -1049,12 +1192,51 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         } catch (e) {}
       }
 
-      let referer = msg.referer || pageUrl;
+      let referer = msg.referer || "";
+      if (!referer) {
+        for (const list of tabVideos.values()) {
+          const v = list.find(s => s.url === videoUrl && s.referer);
+          if (v) { referer = v.referer; break; }
+        }
+      }
+      if (!referer) referer = pageUrl;
       if (!referer) {
         try {
           const u = new URL(videoUrl);
           referer = `${u.protocol}//${u.hostname}/`;
         } catch (e) {}
+      }
+
+      // javideo.net: only a fetch from inside the embed page can read the
+      // manifest (the edge 403s direct navigation, yt-dlp, curl, WinHTTP,
+      // and even the background worker's cross-site fetch). The content
+      // script fetches it in-page and stores it on the video object;
+      // prefer that stored text. The background fetch below is only a
+      // fallback for videos detected before this change.
+      let playlistContent = "";
+      let playlistBaseUrl = "";
+      let videoTabId = currentTabId || 0;
+      for (const [tid, list] of tabVideos.entries()) {
+        const v = list.find(s => s.url === videoUrl);
+        if (v) {
+          videoTabId = tid;
+          if (v.playlistContent) playlistContent = v.playlistContent;
+          if (v.playlistBaseUrl) playlistBaseUrl = v.playlistBaseUrl;
+          if (playlistContent) break;
+        }
+      }
+      if (!playlistContent && videoUrl.includes("play.javideo.net/v/")) {
+        try {
+          const pr = await fetch(videoUrl, {
+            credentials: "include",
+            signal: AbortSignal.timeout(15000),
+            headers: referer ? { Referer: referer } : {}
+          });
+          if (pr.ok) {
+            const pt = await pr.text();
+            if (pt.includes("#EXTM3U")) playlistContent = pt;
+          }
+        } catch (e) { /* fall through without content */ }
       }
 
       // 1. Prioritize title from UI card (msg.title)
@@ -1093,24 +1275,54 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
       }
 
-      fetch(`${BRIDGE_URL}/video`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          videoUrl: videoUrl,
-          title: title,
-          pageUrl: pageUrl,
-          referer: referer,
-          cookies: cookiesStr,
-          type: msg.type || "hls",
-          isAudioOnly: !!msg.isAudioOnly,
-          audioFormat: msg.audioFormat || "mp3"
-        })
-      }).then(res => res.json()).then(data => {
+      try {
+        const res = await fetch(`${BRIDGE_URL}/video`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            videoUrl: videoUrl,
+            title: title,
+            pageUrl: pageUrl,
+            referer: referer,
+            cookies: cookiesStr,
+            type: msg.type || "hls",
+            isAudioOnly: !!msg.isAudioOnly,
+            audioFormat: msg.audioFormat || "mp3",
+            playlistContent: playlistContent,
+            playlistBaseUrl: playlistBaseUrl
+          })
+        });
+        const data = await res.json();
         sendResponse({ success: true, data });
-      }).catch(err => {
+
+        // javideo: the edge 403s any non-browser segment fetch, so the
+        // content script in the embed iframe fetches the segments and
+        // relays them via background.js to the app. Trigger it now that
+        // the app has created the task.
+        if (videoUrl.includes("play.javideo.net/v/")) {
+          fetch(`${BRIDGE_URL}/bridge-log`, {
+            method: "POST",
+            headers: { "Content-Type": "text/plain; charset=utf-8" },
+            body: `bg downloadVideo tab=${videoTabId} playlistLen=${playlistContent.length} base=${playlistBaseUrl}`
+          }).catch(() => {});
+          if (playlistContent && videoTabId) {
+            chrome.tabs.sendMessage(videoTabId, {
+              action: "fetchSegments",
+              videoUrl: videoUrl,
+              playlistContent: playlistContent,
+              playlistBaseUrl: playlistBaseUrl
+            }).catch((e) => {
+              fetch(`${BRIDGE_URL}/bridge-log`, {
+                method: "POST",
+                headers: { "Content-Type": "text/plain; charset=utf-8" },
+                body: `bg sendMessage fetchSegments err=${String(e)}`
+              }).catch(() => {});
+            });
+          }
+        }
+      } catch (err) {
         sendResponse({ success: false, error: err.toString() });
-      });
+      }
     })();
     return true; // Keep message channel open for async response
   } else if (msg.action === "downloadUrl") {
@@ -1140,6 +1352,37 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }).catch(err => {
         sendResponse({ success: false, error: err.toString() });
       });
+    })();
+    return true;
+  } else if (msg.action === "bridgeLog" && msg.msg) {
+    fetch(`${BRIDGE_URL}/bridge-log`, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+      body: String(msg.msg)
+    }).catch(() => {});
+    sendResponse({ ok: true });
+    return true;
+  } else if (msg.action === "relayHlsSegment" && msg.videoUrl && msg.b64) {
+    (async () => {
+      try {
+        const binStr = atob(msg.b64);
+        const bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) {
+          bytes[i] = binStr.charCodeAt(i);
+        }
+        const pr = await fetch(`${BRIDGE_URL}/hls-segment`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "X-Video-Url": msg.videoUrl,
+            "X-Segment-Index": String(msg.idx)
+          },
+          body: bytes
+        });
+        sendResponse({ ok: pr.ok });
+      } catch (e) {
+        sendResponse({ ok: false, error: String(e) });
+      }
     })();
     return true;
   } else if (msg.action === "checkStatus") {
@@ -1181,6 +1424,22 @@ chrome.action.onClicked.addListener(async (tab) => {
       cookiesStr = await getYouTubeNetscapeCookies();
     }
 
+    let playlistContent = (stream.playlistContent || "");
+    let playlistBaseUrl = (stream.playlistBaseUrl || "");
+    if (!playlistContent && stream.url && stream.url.includes("play.javideo.net/v/")) {
+      try {
+        const pr = await fetch(stream.url, {
+          credentials: "include",
+          signal: AbortSignal.timeout(15000),
+          headers: tab.url ? { Referer: tab.url } : {}
+        });
+        if (pr.ok) {
+          const pt = await pr.text();
+          if (pt.includes("#EXTM3U")) playlistContent = pt;
+        }
+      } catch (e) { /* fall through without content */ }
+    }
+
     fetch(`${BRIDGE_URL}/video`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1188,9 +1447,11 @@ chrome.action.onClicked.addListener(async (tab) => {
         videoUrl: stream.url,
         title: bestTitle,
         pageUrl: tab.url || "",
-        referer: tab.url || "",
+        referer: stream.referer || tab.url || "",
         cookies: cookiesStr,
-        type: stream.type || "video"
+        type: stream.type || "video",
+        playlistContent: playlistContent,
+        playlistBaseUrl: playlistBaseUrl
       })
     }).catch(err => console.warn("[EasyDownload] Action click download error:", err));
   }

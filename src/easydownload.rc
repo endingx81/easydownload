@@ -30,11 +30,15 @@ BEGIN
     END
     POPUP "도구(&T)"
     BEGIN
+        MENUITEM "DPI 차단 우회 적용(&D)",           ID_DPI_BYPASS_TOGGLE
+        MENUITEM SEPARATOR
         MENUITEM "크롬 확장 프로그램 설치 / 연동(&C)", ID_EXTENSION_INSTALL
         MENUITEM "환경 설정(&S)...",                 ID_TASK_SETTINGS
     END
     POPUP "도움말(&H)"
     BEGIN
+        MENUITEM "업데이트 확인(&U)...",               ID_CHECK_UPDATE
+        MENUITEM SEPARATOR
         MENUITEM "EasyDownload 정보(&A)...",         ID_ABOUT
     END
 END
@@ -46,10 +50,7 @@ BEGIN
     BEGIN
         MENUITEM "EasyDownload 열기",                ID_TRAY_SHOW
         MENUITEM SEPARATOR
-        MENUITEM "새 다운로드...",                   ID_TASK_NEW
-        MENUITEM "비디오 다운로드...",               ID_TASK_NEW_VIDEO
-        MENUITEM "미완성 다운로드 복구(.egpart)...", ID_TASK_IMPORT_EGPART
-        MENUITEM SEPARATOR
+        MENUITEM "DPI 차단 우회 적용(&D)",           ID_DPI_BYPASS_TOGGLE
         MENUITEM "환경 설정(&S)...",                 ID_TASK_SETTINGS
         MENUITEM SEPARATOR
         MENUITEM "프로그램 종료",                    ID_TRAY_EXIT
@@ -168,12 +169,13 @@ BEGIN
     LTEXT           "* 통신사 DNS 하이재킹을 암호화(DoH) 우회하여 웹사이트 접속 지연 및 새로고침 문제를 해결합니다.\n* 적용 후 Chrome 브라우저를 재시작하면 즉시 활성화됩니다.", IDC_LBL_TAB3_DESC2, 22, 134, 296, 36
 
     // Dialog Buttons
+    PUSHBUTTON      "🔄 업데이트 확인", IDC_BTN_CHECK_UPDATE, 14, 206, 84, 16
     DEFPUSHBUTTON   "확인", IDOK, 205, 206, 58, 16
     PUSHBUTTON      "취소", IDCANCEL, 270, 206, 58, 16
 END
 
 // Download Progress Dialog
-IDD_DOWNLOAD_PROGRESS DIALOGEX 0, 0, 380, 210
+IDD_DOWNLOAD_PROGRESS DIALOGEX 0, 0, 380, 224
 STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
 CAPTION "EasyDownload - 파일 다운로드 진행"
 FONT 9, "Segoe UI", 400, 0, 0x1
@@ -186,29 +188,47 @@ BEGIN
 
     LTEXT           "URL 출처:", IDC_STATIC, 12, 40, 35, 10, SS_LEFTNOWORDWRAP
     LTEXT           "", IDC_LBL_PROG_URL, 52, 40, 316, 10, SS_LEFTNOWORDWRAP | SS_ENDELLIPSIS
+
+    LTEXT           "웹페이지:", IDC_STATIC, 12, 54, 35, 10, SS_LEFTNOWORDWRAP
+    LTEXT           "", IDC_LBL_PROG_PAGE_URL, 52, 54, 252, 10, SS_LEFTNOWORDWRAP | SS_ENDELLIPSIS
+    PUSHBUTTON      "웹페이지 복사", IDC_BTN_PROG_COPY_PAGE, 308, 52, 60, 13
     
-    CONTROL         "", IDC_PRG_PROGRESS, "msctls_progress32", PBS_SMOOTH | WS_CHILD | WS_VISIBLE | WS_BORDER, 12, 56, 356, 14
-    CONTROL         "", IDC_SEGMENT_CONTAINER, "Static", SS_NOTIFY | NOT WS_VISIBLE, 12, 74, 356, 26
+    CONTROL         "", IDC_PRG_PROGRESS, "msctls_progress32", PBS_SMOOTH | WS_CHILD | WS_VISIBLE | WS_BORDER, 12, 70, 356, 14
+    CONTROL         "", IDC_SEGMENT_CONTAINER, "Static", SS_NOTIFY | NOT WS_VISIBLE, 12, 88, 356, 26
     
-    LTEXT           "상태: 연결 중...", IDC_LBL_PROG_STATUS, 12, 106, 180, 10, SS_LEFTNOWORDWRAP
-    LTEXT           "분할 연결: 연결 중", IDC_LBL_PROG_PARTS, 200, 106, 168, 10, SS_RIGHT
+    LTEXT           "상태: 연결 중...", IDC_LBL_PROG_STATUS, 12, 120, 180, 10, SS_LEFTNOWORDWRAP
+    LTEXT           "분할 연결: 연결 중", IDC_LBL_PROG_PARTS, 200, 120, 168, 10, SS_RIGHT
     
-    LTEXT           "크기: 0 B", IDC_LBL_PROG_SIZE, 12, 120, 180, 10, SS_LEFTNOWORDWRAP
-    LTEXT           "속도: 0 KB/s", IDC_LBL_PROG_SPEED, 200, 120, 168, 10, SS_RIGHT
+    LTEXT           "크기: 0 B", IDC_LBL_PROG_SIZE, 12, 134, 180, 10, SS_LEFTNOWORDWRAP
+    LTEXT           "속도: 0 KB/s", IDC_LBL_PROG_SPEED, 200, 134, 168, 10, SS_RIGHT
     
-    LTEXT           "남은 시간: 계산 중...", IDC_LBL_PROG_TIME, 12, 134, 180, 10, SS_LEFTNOWORDWRAP
+    LTEXT           "남은 시간: 계산 중...", IDC_LBL_PROG_TIME, 12, 148, 180, 10, SS_LEFTNOWORDWRAP
     
-    CONTROL         "다운로드 완료 시 창 자동으로 닫기", IDC_CHK_CLOSE_WHEN_DONE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 12, 154, 200, 10
+    CONTROL         "다운로드 완료 시 창 자동으로 닫기", IDC_CHK_CLOSE_WHEN_DONE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 12, 168, 200, 10
     
-    PUSHBUTTON      "파일 열기", IDC_BTN_PROG_OPEN_FILE, 12, 178, 64, 16
-    PUSHBUTTON      "폴더 열기", IDC_BTN_PROG_OPEN_FOLDER, 80, 178, 64, 16
+    PUSHBUTTON      "파일 열기", IDC_BTN_PROG_OPEN_FILE, 12, 192, 64, 16
+    PUSHBUTTON      "폴더 열기", IDC_BTN_PROG_OPEN_FOLDER, 80, 192, 64, 16
+    PUSHBUTTON      "세부사항", IDC_BTN_PROG_DETAILS, 148, 192, 64, 16
+    EDITTEXT        IDC_TXT_PROG_LOG, 12, 214, 356, 96, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER | NOT WS_VISIBLE
     
-    PUSHBUTTON      "중단", IDC_BTN_PROG_PAUSE, 246, 178, 58, 16
-    DEFPUSHBUTTON   "닫기", IDC_BTN_PROG_CANCEL, 308, 178, 60, 16
+    PUSHBUTTON      "중단", IDC_BTN_PROG_PAUSE, 246, 192, 58, 16
+    DEFPUSHBUTTON   "닫기", IDC_BTN_PROG_CANCEL, 308, 192, 60, 16
+END
+
+// Resume-or-restart choice dialog
+IDD_RESUME_CHOICE DIALOGEX 0, 0, 340, 104
+STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "다운로드 시작"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "", IDC_LBL_RESUME_MSG, 12, 12, 316, 36
+    DEFPUSHBUTTON   "이어받기", IDC_BTN_RESUME_CONTINUE, 52, 72, 76, 16
+    PUSHBUTTON      "처음부터 다시 받기", IDC_BTN_RESUME_FRESH, 134, 72, 104, 16
+    PUSHBUTTON      "취소", IDCANCEL, 244, 72, 52, 16
 END
 
 // Download Info Dialog (Completed Task Properties)
-IDD_DOWNLOAD_INFO DIALOGEX 0, 0, 360, 215
+IDD_DOWNLOAD_INFO DIALOGEX 0, 0, 360, 237
 STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "다운로드 파일 상세 정보"
 FONT 9, "Segoe UI", 400, 0, 0x1
@@ -224,30 +244,34 @@ BEGIN
     LTEXT           "", IDC_LBL_INFO_STATUS, 68, 54, 150, 10, SS_LEFTNOWORDWRAP
     LTEXT           "", IDC_LBL_INFO_PARTS, 225, 54, 113, 10, SS_RIGHT
     
-    GROUPBOX        "저장 위치 및 원본 주소", IDC_STATIC, 12, 82, 336, 60
-    LTEXT           "저장 위치:", IDC_STATIC, 20, 96, 45, 10, SS_LEFTNOWORDWRAP
-    EDITTEXT        IDC_EDT_INFO_SAVEPATH, 68, 94, 270, 14, ES_AUTOHSCROLL | ES_READONLY
+    GROUPBOX        "저장 위치 및 출처 주소", IDC_STATIC, 12, 82, 336, 82
+    LTEXT           "저장 위치:", IDC_STATIC, 20, 96, 52, 10, SS_LEFTNOWORDWRAP
+    EDITTEXT        IDC_EDT_INFO_SAVEPATH, 74, 94, 264, 14, ES_AUTOHSCROLL | ES_READONLY
     
-    LTEXT           "출처 URL:", IDC_STATIC, 20, 118, 45, 10, SS_LEFTNOWORDWRAP
-    EDITTEXT        IDC_EDT_INFO_URL, 68, 116, 212, 14, ES_AUTOHSCROLL | ES_READONLY
+    LTEXT           "다운로드 URL:", IDC_STATIC, 20, 118, 52, 10, SS_LEFTNOWORDWRAP
+    EDITTEXT        IDC_EDT_INFO_URL, 74, 116, 206, 14, ES_AUTOHSCROLL | ES_READONLY
     PUSHBUTTON      "주소 복사(&C)", IDC_BTN_INFO_COPY_URL, 284, 116, 54, 14
+
+    LTEXT           "웹페이지:", IDC_STATIC, 20, 140, 52, 10, SS_LEFTNOWORDWRAP
+    EDITTEXT        IDC_EDT_INFO_PAGE_URL, 74, 138, 192, 14, ES_AUTOHSCROLL | ES_READONLY
+    PUSHBUTTON      "웹페이지 복사(&P)", IDC_BTN_INFO_COPY_PAGE_URL, 270, 138, 68, 14
     
-    LTEXT           "시작 일시:", IDC_STATIC, 14, 152, 40, 10, SS_LEFTNOWORDWRAP
-    LTEXT           "", IDC_LBL_INFO_CREATED, 56, 152, 120, 10, SS_LEFTNOWORDWRAP
+    LTEXT           "시작 일시:", IDC_STATIC, 14, 174, 40, 10, SS_LEFTNOWORDWRAP
+    LTEXT           "", IDC_LBL_INFO_CREATED, 56, 174, 120, 10, SS_LEFTNOWORDWRAP
     
-    LTEXT           "완료 일시:", IDC_STATIC, 184, 152, 40, 10, SS_LEFTNOWORDWRAP
-    LTEXT           "", IDC_LBL_INFO_COMPLETED, 226, 152, 120, 10, SS_LEFTNOWORDWRAP
+    LTEXT           "완료 일시:", IDC_STATIC, 184, 174, 40, 10, SS_LEFTNOWORDWRAP
+    LTEXT           "", IDC_LBL_INFO_COMPLETED, 226, 174, 120, 10, SS_LEFTNOWORDWRAP
     
-    PUSHBUTTON      "파일 열기(&O)", IDC_BTN_INFO_OPEN_FILE, 12, 185, 64, 16
-    PUSHBUTTON      "폴더 열기(&F)", IDC_BTN_INFO_OPEN_FOLDER, 80, 185, 64, 16
+    PUSHBUTTON      "파일 열기(&O)", IDC_BTN_INFO_OPEN_FILE, 12, 207, 64, 16
+    PUSHBUTTON      "폴더 열기(&F)", IDC_BTN_INFO_OPEN_FOLDER, 80, 207, 64, 16
     
-    DEFPUSHBUTTON   "닫기", IDCANCEL, 284, 185, 64, 16
+    DEFPUSHBUTTON   "닫기", IDCANCEL, 284, 207, 64, 16
 END
 
 // Version Information
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     1,8,5,0
-PRODUCTVERSION  1,8,5,0
+FILEVERSION     1,8,48,0
+PRODUCTVERSION  1,8,48,0
 FILEFLAGSMASK   0x3fL
 FILEFLAGS       0x0L
 FILEOS          VOS_NT_WINDOWS32
@@ -260,12 +284,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "ai-open.kr"
             VALUE "FileDescription", "EasyDownload"
-            VALUE "FileVersion", "1.8.5.0"
+            VALUE "FileVersion", "1.8.48.0"
             VALUE "InternalName", "easydownload.exe"
             VALUE "LegalCopyright", "Copyright (C) 2026 ai-open.kr. All rights reserved."
             VALUE "OriginalFilename", "easydownload.exe"
             VALUE "ProductName", "EasyDownload"
-            VALUE "ProductVersion", "1.8.5.0"
+            VALUE "ProductVersion", "1.8.48.0"
         END
     END
     BLOCK "VarFileInfo"

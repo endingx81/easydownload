@@ -29,6 +29,9 @@
 #define ID_TASK_BATCH_EXTRACT           1018
 #define ID_TASK_OPEN_BROWSER            1019
 #define ID_TASK_IMPORT_EGPART           1020
+#define ID_CHECK_UPDATE                 1021
+#define ID_TASK_COPY_PAGE_URL           1022
+#define ID_TASK_EXPORT_PARTIAL          1023
 
 // Dialogs
 #define IDD_NEW_DOWNLOAD                2001
@@ -37,6 +40,7 @@
 #define IDD_ABOUT                       2004
 #define IDD_DOWNLOAD_PROGRESS           2005
 #define IDD_DOWNLOAD_INFO               2006
+#define IDD_RESUME_CHOICE               2007
 
 // Dialog Controls - New Download
 #define IDC_EDT_URL                     3001
@@ -125,6 +129,13 @@
 #define IDC_BTN_PROG_OPEN_FILE          3315
 #define IDC_BTN_PROG_OPEN_FOLDER        3316
 #define IDC_SEGMENT_BAR                 3317
+#define IDC_LBL_PROG_PAGE_URL           3318
+#define IDC_BTN_PROG_COPY_PAGE          3319
+#define IDC_BTN_PROG_DETAILS            3320
+#define IDC_LBL_RESUME_MSG              3322
+#define IDC_BTN_RESUME_CONTINUE         3323
+#define IDC_BTN_RESUME_FRESH            3324
+#define IDC_TXT_PROG_LOG                3321
 
 // Dialog Controls - Download Info
 #define IDC_LBL_INFO_FILENAME           3401
@@ -138,6 +149,8 @@
 #define IDC_LBL_INFO_PARTS              3409
 #define IDC_BTN_INFO_OPEN_FILE          3410
 #define IDC_BTN_INFO_OPEN_FOLDER        3411
+#define IDC_EDT_INFO_PAGE_URL           3412
+#define IDC_BTN_INFO_COPY_PAGE_URL      3413
 
 // Main Window Tabs & Batch Extractor Controls
 #define IDC_MAIN_TAB                    3501
@@ -153,3 +166,6 @@
 #define IDC_BTN_BATCH_CLEAR             3511
 #define IDC_LBL_BATCH_STATUS            3512
 #define IDC_BTN_BATCH_PASTE             3513
+#define IDC_BTN_CHECK_UPDATE            3514
+
+#define APP_VERSION_STR                 L"1.8.48"

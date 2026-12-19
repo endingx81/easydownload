@@ -25,7 +25,10 @@ public:
         const std::wstring& userAgent = L"",
         const std::wstring& originalUrl = L"",
         bool isAudioOnly = false,
-        const std::wstring& audioFormat = L"mp3"
+        const std::wstring& audioFormat = L"mp3",
+        const std::wstring& playlistContent = L"",
+        const std::wstring& playlistBaseUrl = L"",
+        const std::wstring& pageUrl = L""
     );
 
     bool StartTask(const std::wstring& id);
@@ -43,8 +46,15 @@ public:
     void SaveTasks();
     void LoadTasks();
 
-    std::wstring GenerateUniqueSavePath(const std::wstring& targetPath) const;
+    std::shared_ptr<DownloadTask> FindResumableTask(
+        const std::wstring& url,
+        const std::wstring& savePath = L"",
+        const std::wstring& originalUrl = L""
+    );
+
+    std::wstring GenerateUniqueSavePath(const std::wstring& targetPath, int64_t expectedTotalBytes = -1) const;
     bool IsSavePathInUse(const std::wstring& path) const;
+    int64_t GetContiguousDownloadedPrefix(const std::shared_ptr<DownloadTask>& task) const;
     bool ImportEgpartFile(const std::wstring& egpartPath, std::wstring& outError);
 
 private:

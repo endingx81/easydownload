@@ -111,6 +111,7 @@ xcopy /Y /I /D "$(ProjectDir)tools\webview2\x64\WebView2Loader.dll" "$(OutDir)"<
     <ClInclude Include="src\core\HlsDownloader.h" />
     <ClInclude Include="src\core\SextbExtractor.h" />
     <ClInclude Include="src\core\Av01Extractor.h" />
+    <ClInclude Include="src\core\Jav123Extractor.h" />
     <ClInclude Include="src\core\HttpEngine.h" />
     <ClInclude Include="src\core\LinkExtractor.h" />
     <ClInclude Include="src\core\LocalServer.h" />
@@ -145,6 +146,7 @@ xcopy /Y /I /D "$(ProjectDir)tools\webview2\x64\WebView2Loader.dll" "$(OutDir)"<
     <ClCompile Include="src\core\HlsDownloader.cpp" />
     <ClCompile Include="src\core\SextbExtractor.cpp" />
     <ClCompile Include="src\core\Av01Extractor.cpp" />
+    <ClCompile Include="src\core\Jav123Extractor.cpp" />
     <ClCompile Include="src\core\HttpEngine.cpp" />
     <ClCompile Include="src\core\LinkExtractor.cpp" />
     <ClCompile Include="src\core\LocalServer.cpp" />

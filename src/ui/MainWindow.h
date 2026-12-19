@@ -47,6 +47,8 @@ private:
     void OnOpenSelectedFile();
     void OnOpenSelectedBrowser();
     void OnCopySelectedUrl();
+    void OnCopySelectedPageUrl();
+    void OnExportPartialVideo();
     void OnShowSelectedInfo();
     void OnSettings();
     void OnInstallExtension();
@@ -74,6 +76,7 @@ private:
     // in that group. A new extension download carrying the same group depends
     // on the previous task, so the whole container downloads one file at a time.
     std::map<std::wstring, std::wstring> m_groupLastTaskId;
+    std::atomic<int> m_exportingPartialCount{ 0 };
 };
 
 } // namespace EasyDownload

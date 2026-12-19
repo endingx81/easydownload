@@ -97,7 +97,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       infoDiv.className = "video-info";
 
       let displayTitle = v.title || tab.title || "웹_동영상";
-      if (/^(index|master|playlist|chunklist|video|stream|웹 비디오|동영상 스트림)/i.test(displayTitle)) {
+      if (/^(index|master|playlist|chunklist|video|stream|웹 비디오|동영상 스트림|recently saved|shared by\b|pikpak)/i.test(displayTitle)) {
         displayTitle = (tab.title ? tab.title.trim() : "") || displayTitle;
       }
 
@@ -110,14 +110,16 @@ document.addEventListener("DOMContentLoaded", async () => {
       }
 
       // Strip site suffix, clean forbidden chars, and limit to 50 chars
-      displayTitle = displayTitle.replace(/\s*[-|_|–—|\|]\s*(SupJav|JavDB|MissAV|YouTube|FC2|Dailymotion|Vimeo|Twitch|Bilibili|XVIDEOS|Pornhub|SpankBang|AV01\.tv|AV01\.media|AV01)\s*$/i, "");
-      displayTitle = displayTitle.replace(/^(AV01\.tv|AV01\.media|AV01)\s*[-|_|–—|\|]\s*/i, "");
+      displayTitle = displayTitle.replace(/\s*[-|_|–—|\|]\s*(SupJav|JavDB|MissAV|123AV|YouTube|FC2|Dailymotion|Vimeo|Twitch|Bilibili|XVIDEOS|Pornhub|SpankBang|AV01\.tv|AV01\.media|AV01|PikPak(?:\s+Cloud)?)\s*$/i, "");
+      displayTitle = displayTitle.replace(/^(AV01\.tv|AV01\.media|AV01|123AV)\s*[-|_|–—|\|]\s*/i, "");
       displayTitle = displayTitle.replace(/\.(html?|m3u8|mp4|ts|mkv|webm|mp3|m4a|aac|flac|wav|ogg|opus)$/i, "");
       displayTitle = displayTitle.replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").trim();
       if (displayTitle.length > 50) {
         displayTitle = displayTitle.substring(0, 50).trim();
       }
-      const ext = v.isAudioOnly ? `.${v.audioFormat || "mp3"}` : ".mp4";
+      const ext = v.isSubtitleOnly
+        ? `${v.subtitleLang ? "." + v.subtitleLang : ""}${v.subtitleExt || ".vtt"}`
+        : (v.isAudioOnly ? `.${v.audioFormat || "mp3"}` : ".mp4");
       displayTitle = `${displayTitle}${qSuffix}${ext}`;
 
       const titleDiv = document.createElement("div");
@@ -190,12 +192,30 @@ document.addEventListener("DOMContentLoaded", async () => {
       btn.addEventListener("click", () => {
         btn.textContent = "전송 중...";
         btn.disabled = true;
+        if (v.isSubtitleOnly) {
+          chrome.runtime.sendMessage({
+            action: "downloadUrl",
+            url: v.url,
+            originalUrl: tab.url || "",
+            filename: displayTitle,
+            referer: v.referer || tab.url || ""
+          }, (resp) => {
+            if (resp && resp.success) {
+              btn.textContent = "완료!";
+              setTimeout(() => window.close(), 500);
+            } else {
+              btn.textContent = "실패";
+              btn.disabled = false;
+            }
+          });
+          return;
+        }
         chrome.runtime.sendMessage({
           action: "downloadVideo",
           videoUrl: v.url,
           title: displayTitle,
           pageUrl: tab.url || "",
-          referer: tab.url || "",
+          referer: v.referer || tab.url || "",
           type: v.type || "video",
           isAudioOnly: !!v.isAudioOnly,
           audioFormat: v.audioFormat || "mp3"

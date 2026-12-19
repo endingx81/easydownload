@@ -2,6 +2,7 @@
 #include "../resource.h"
 #include "../core/Settings.h"
 #include "../core/DpiBypassManager.h"
+#include "../../../common/AiOpenUpdater.h"
 #include <commctrl.h>
 #include <uxtheme.h>
 #include <shlobj.h>
@@ -253,6 +254,10 @@ INT_PTR CALLBACK SettingsDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM wParam,
             } else {
                 MessageBoxW(hDlg, L"레지스트리 설정 변경에 실패했습니다. 관리자 권한을 확인해 주세요.", L"오류", MB_OK | MB_ICONERROR);
             }
+            return TRUE;
+        } else if (id == IDC_BTN_CHECK_UPDATE) {
+            HWND hOwner = GetParent(hDlg);
+            AiOpenUpdater::CheckAndUpdateAsync(hOwner ? hOwner : hDlg, L"easydownload", L"EasyDownload", APP_VERSION_STR);
             return TRUE;
         } else if (id == IDOK) {
             auto& s = Settings::Instance();

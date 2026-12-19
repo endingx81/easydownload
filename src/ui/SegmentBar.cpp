@@ -1,5 +1,7 @@
 #include "SegmentBar.h"
 #include <string>
+#include <chrono>
+#include <cstdio>
 
 namespace EasyDownload {
 
@@ -8,6 +10,11 @@ static const WCHAR* SEGMENTBAR_CLASS = L"EasySegmentBarClass";
 struct SegmentBarData {
     std::vector<ChunkProgress> chunks;
     int64_t totalBytes{ 0 };
+    // Per-chunk speed/active tracking, sampled from downloadedBytes deltas.
+    std::vector<int64_t> prevBytes;
+    std::vector<double> speedBps;
+    std::vector<std::chrono::steady_clock::time_point> lastActive;
+    std::chrono::steady_clock::time_point prevSample{};
 };
 
 bool SegmentBar::Register() {
@@ -42,6 +49,32 @@ void SegmentBar::SetChunks(HWND hWnd, const std::vector<ChunkProgress>& chunks, 
     if (!data) {
         data = new SegmentBarData();
         SetWindowLongPtrW(hWnd, GWLP_USERDATA, (LONG_PTR)data);
+    }
+    auto now = std::chrono::steady_clock::now();
+    if (data->prevBytes.size() != chunks.size()) {
+        data->prevBytes.assign(chunks.size(), 0);
+        data->speedBps.assign(chunks.size(), 0.0);
+        data->lastActive.assign(chunks.size(), now - std::chrono::seconds(10));
+        for (size_t i = 0; i < chunks.size(); ++i) data->prevBytes[i] = chunks[i].downloadedBytes;
+        data->prevSample = now;
+    } else {
+        double dt = std::chrono::duration<double>(now - data->prevSample).count();
+        if (dt >= 0.5) {
+            for (size_t i = 0; i < chunks.size(); ++i) {
+                int64_t delta = chunks[i].downloadedBytes - data->prevBytes[i];
+                if (delta > 0) {
+                    double inst = (double)delta / dt;
+                    data->speedBps[i] = data->speedBps[i] > 0
+                        ? data->speedBps[i] * 0.5 + inst * 0.5
+                        : inst;
+                    data->lastActive[i] = now;
+                } else if (std::chrono::duration<double>(now - data->lastActive[i]).count() > 2.0) {
+                    data->speedBps[i] = 0.0;
+                }
+                data->prevBytes[i] = chunks[i].downloadedBytes;
+            }
+            data->prevSample = now;
+        }
     }
     data->chunks = chunks;
     data->totalBytes = totalBytes;
@@ -188,12 +221,37 @@ void SegmentBar::Paint(HWND hWnd, HDC hdc) {
                 SelectObject(memDC, oldP);
             }
 
-            // Chunk label if wide enough
+            // Chunk label: index + live speed / state
             if (chunkW >= 18) {
-                SetTextColor(memDC, (cp.completed || cp.downloadedBytes > 0) ? RGB(255, 255, 255) : RGB(148, 163, 184));
-                std::wstring numStr = std::to_wstring(i + 1);
-                RECT numRc = chunkRc;
-                DrawTextW(memDC, numStr.c_str(), -1, &numRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                bool done = cp.completed || progRatio >= 0.999;
+                double speed = (i < data->speedBps.size()) ? data->speedBps[i] : 0.0;
+                bool active = !done && speed > 0;
+                SetTextColor(memDC, (done || active || cp.downloadedBytes > 0)
+                    ? RGB(255, 255, 255) : RGB(148, 163, 184));
+                std::wstring line1 = std::to_wstring(i + 1);
+                std::wstring line2;
+                if (done) {
+                    line2 = L"완료";
+                } else if (active) {
+                    WCHAR buf[32] = { 0 };
+                    if (speed >= 1024.0 * 1024.0) {
+                        swprintf_s(buf, L"%.1f MB/s", speed / (1024.0 * 1024.0));
+                    } else if (speed >= 1024.0) {
+                        swprintf_s(buf, L"%.0f KB/s", speed / 1024.0);
+                    } else {
+                        swprintf_s(buf, L"%.0f B/s", speed);
+                    }
+                    line2 = buf;
+                } else {
+                    line2 = L"대기";
+                }
+                int halfH = innerH / 2;
+                RECT numRc = { currentX, innerY, currentX + chunkW, innerY + halfH };
+                DrawTextW(memDC, line1.c_str(), -1, &numRc,
+                          DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                RECT spdRc = { currentX, innerY + halfH, currentX + chunkW, innerY + innerH };
+                DrawTextW(memDC, line2.c_str(), -1, &spdRc,
+                          DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             }
 
             currentX += chunkW;

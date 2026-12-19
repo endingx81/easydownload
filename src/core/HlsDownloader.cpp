@@ -5,6 +5,7 @@
 #include <fstream>
 #include <thread>
 #include <mutex>
+#include <algorithm>
 #include <shlwapi.h>
 #include <shlobj.h>
 #include <objbase.h>
@@ -66,24 +67,14 @@ static std::wstring TrimLine(const std::wstring& line) {
     return line.substr(first, (last - first + 1));
 }
 
-bool HlsDownloader::ParsePlaylist(
+bool HlsDownloader::ParsePlaylistContent(
     const std::wstring& playlistUrl,
+    const std::wstring& content,
     const std::wstring& referer,
     const std::wstring& cookies,
     HlsPlaylistInfo& outInfo,
     std::atomic<bool>& abortFlag
 ) {
-    std::string rawData;
-    if (!HttpEngine::DownloadBuffer(playlistUrl, referer, cookies, rawData, abortFlag)) {
-        return false;
-    }
-
-    // Convert UTF-8 rawData to wide
-    int sizeNeeded = MultiByteToWideChar(CP_UTF8, 0, rawData.data(), (int)rawData.size(), NULL, 0);
-    if (sizeNeeded <= 0) return false;
-    std::wstring content(sizeNeeded, 0);
-    MultiByteToWideChar(CP_UTF8, 0, rawData.data(), (int)rawData.size(), &content[0], sizeNeeded);
-
     std::wstringstream ss(content);
     std::wstring line;
     std::getline(ss, line);
@@ -104,6 +95,9 @@ bool HlsDownloader::ParsePlaylist(
     size_t qPos = playlistUrl.find(L'?');
     if (qPos != std::wstring::npos) {
         authTokenQuery = playlistUrl.substr(qPos + 1);
+        // javhd playlist id (pl=HASH) is not an auth token; appending it
+        // to segment URLs only pollutes signed CDN URLs.
+        if (authTokenQuery.rfind(L"pl=", 0) == 0) authTokenQuery.clear();
     }
 
     auto AppendAuthQuery = [&](const std::wstring& targetUrl) -> std::wstring {
@@ -204,6 +198,74 @@ bool HlsDownloader::ParsePlaylist(
     return true;
 }
 
+bool HlsDownloader::ParsePlaylist(
+    const std::wstring& playlistUrl,
+    const std::wstring& referer,
+    const std::wstring& cookies,
+    HlsPlaylistInfo& outInfo,
+    std::atomic<bool>& abortFlag
+) {
+    std::string rawData;
+    if (!HttpEngine::DownloadBuffer(playlistUrl, referer, cookies, rawData, abortFlag)) {
+        return false;
+    }
+
+    // Convert UTF-8 rawData to wide
+    int sizeNeeded = MultiByteToWideChar(CP_UTF8, 0, rawData.data(), (int)rawData.size(), NULL, 0);
+    if (sizeNeeded <= 0) return false;
+    std::wstring content(sizeNeeded, 0);
+    MultiByteToWideChar(CP_UTF8, 0, rawData.data(), (int)rawData.size(), &content[0], sizeNeeded);
+    return ParsePlaylistContent(playlistUrl, content, referer, cookies, outInfo, abortFlag);
+}
+
+HlsSegmentBridge& HlsSegmentBridge::Instance() {
+    static HlsSegmentBridge inst;
+    return inst;
+}
+
+void HlsSegmentBridge::DepositSegment(const std::wstring& videoUrl, int index, std::string data) {
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_segments[std::make_pair(videoUrl, index)] = std::move(data);
+    }
+    m_cv.notify_all();
+}
+
+bool HlsSegmentBridge::WaitForSegment(const std::wstring& videoUrl, int index, std::string& outData, int timeoutMs, std::atomic<bool>& abortFlag, const std::atomic<bool>* pauseFlag) {
+    auto key = std::make_pair(videoUrl, index);
+    std::unique_lock<std::mutex> lock(m_mutex);
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (!abortFlag && !(pauseFlag && pauseFlag->load())) {
+        auto it = m_segments.find(key);
+        if (it != m_segments.end()) {
+            outData = std::move(it->second);
+            m_segments.erase(it);
+            return true;
+        }
+        auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            return false;
+        }
+        auto wakeAt = (std::min)(deadline, now + std::chrono::milliseconds(500));
+        m_cv.wait_until(lock, wakeAt);
+    }
+    return false;
+}
+
+void HlsSegmentBridge::ClearVideo(const std::wstring& videoUrl) {
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (auto it = m_segments.begin(); it != m_segments.end(); ) {
+            if (it->first.first == videoUrl) {
+                it = m_segments.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    m_cv.notify_all();
+}
+
 bool HlsDownloader::DownloadHlsStream(
     const std::wstring& playlistUrl,
     const std::wstring& targetFilePath,
@@ -213,14 +275,26 @@ bool HlsDownloader::DownloadHlsStream(
     std::atomic<bool>& abortFlag,
     std::atomic<bool>& pauseFlag,
     HlsProgressCallback progressCallback,
-    TokenRefreshCallback tokenRefresher
+    TokenRefreshCallback tokenRefresher,
+    const std::wstring* preFetchedContent,
+    SegmentProviderCallback segmentProvider,
+    HlsLogCallback logCallback,
+    const std::wstring& preferredVariant
 ) {
+    auto Log = [&](const std::wstring& line) { if (logCallback) logCallback(line); };
+    Log(L"플레이리스트 접속 중: " + playlistUrl);
     HlsPlaylistInfo info;
-    if (!ParsePlaylist(playlistUrl, referer, cookies, info, abortFlag)) {
+    if (preFetchedContent && !preFetchedContent->empty()) {
+        if (!ParsePlaylistContent(playlistUrl, *preFetchedContent, referer, cookies, info, abortFlag)) {
+            return false;
+        }
+    } else if (!ParsePlaylist(playlistUrl, referer, cookies, info, abortFlag)) {
         return false;
     }
 
-    // If master, select highest resolution quality
+    // If master, select highest resolution quality -- unless the user
+    // had picked a specific variant (e.g. index-f2 for 720p); a resume
+    // re-extracts a fresh master and must not silently upgrade quality.
     if (info.isMaster && !info.qualities.empty()) {
         std::wstring bestUrl = info.qualities.back().url;
         int bestBandwidth = -1;
@@ -230,16 +304,27 @@ bool HlsDownloader::DownloadHlsStream(
                 bestUrl = q.url;
             }
         }
+        if (!preferredVariant.empty()) {
+            for (const auto& q : info.qualities) {
+                if (q.url.find(preferredVariant) != std::wstring::npos) {
+                    bestUrl = q.url;
+                    Log(L"사용자가 선택한 화질 유지: " + preferredVariant);
+                    break;
+                }
+            }
+        }
         if (!ParsePlaylist(bestUrl, referer, cookies, info, abortFlag)) {
             return false;
         }
     }
 
     if (info.segmentUrls.empty()) {
+        Log(L"오류: 세그먼트 목록이 비어 있음 (플레이리스트 파싱 실패)");
         return false;
     }
 
     int totalSegments = (int)info.segmentUrls.size();
+    Log(L"플레이리스트 확인 완료: 세그먼트 " + std::to_wstring(totalSegments) + L"개");
 
     // Dedicated task segment cache directory next to target file (enables instant, lossless resume!)
     std::wstring cacheDir = targetFilePath + L".hls_parts";
@@ -346,7 +431,9 @@ bool HlsDownloader::DownloadHlsStream(
     // Pre-scan existing segments for instant, lossless resume
     int preCompleted = 0;
     int64_t preBytes = 0;
-    std::vector<bool> alreadyDone(totalSegments, false);
+    std::vector<uint8_t> alreadyDone(totalSegments, 0);
+    std::vector<uint8_t> permanentlyMissing(totalSegments, 0);
+    std::atomic<int> permanentMissingCount{ 0 };
 
     for (int i = 0; i < totalSegments; ++i) {
         HANDLE hSeg = CreateFileW(segFiles[i].c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
@@ -361,7 +448,12 @@ bool HlsDownloader::DownloadHlsStream(
         }
     }
 
-    int workersCount = (maxWorkers > 0 && maxWorkers <= 32) ? maxWorkers : 8;
+    if (preCompleted > 0) {
+        Log(L"이어받기: 이미 받은 세그먼트 " + std::to_wstring(preCompleted) + L"/" +
+            std::to_wstring(totalSegments) + L"개 (" +
+            std::to_wstring(preBytes / (1024 * 1024)) + L" MB) 재사용");
+    }
+    int workersCount = segmentProvider ? 1 : ((maxWorkers > 0 && maxWorkers <= 32) ? maxWorkers : 8);
     if (workersCount > totalSegments) workersCount = totalSegments;
     if (workersCount < 1) workersCount = 1;
 
@@ -392,6 +484,134 @@ bool HlsDownloader::DownloadHlsStream(
         }
     }
 
+    // Global cooldown: some CDNs (qooglecdn->tiktokcdn) throttle bursts
+    // with 403/404 for every segment; spaced single requests succeed.
+    // On such a failure all workers pause briefly instead of hammering.
+    std::atomic<int64_t> cooldownUntilMs{ 0 };
+    auto NowMs = []() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
+    auto WaitCooldown = [&]() {
+        while (!abortFlag && !pauseFlag) {
+            int64_t remain = cooldownUntilMs.load() - NowMs();
+            if (remain <= 0) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(
+                remain > 250 ? 250 : (int)remain));
+        }
+    };
+    auto TriggerCooldown = [&](int ms) {
+        int64_t until = NowMs() + ms;
+        int64_t cur = cooldownUntilMs.load();
+        while (until > cur && !cooldownUntilMs.compare_exchange_weak(cur, until)) {}
+    };
+
+    // Adaptive concurrency by A/B measurement: measure total speed at
+    // the current limit, try one more connection, measure again. Keep
+    // the extra connection only if speed actually rose (>10%); if not,
+    // revert and remember the ceiling for a while. Segment failures
+    // (CDN throttling) cut the limit in half immediately.
+    std::atomic<int> activeLimit{ workersCount < 2 ? workersCount : 2 };
+    std::atomic<int64_t> failCount{ 0 };
+    std::atomic<bool> controllerStop{ false };
+    std::thread controller;
+    if (!segmentProvider && workersCount > 1) {
+        controller = std::thread([&]() {
+            auto SleepCheck = [&](int ms) {
+                for (int i = 0; i < ms / 100 && !controllerStop && !abortFlag && !pauseFlag; ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+                return !controllerStop && !abortFlag && !pauseFlag;
+            };
+            // Measure average speed over a window; returns -1 on failure burst.
+            auto Measure = [&](int windowMs, double& outSpeed) -> bool {
+                int64_t startBytes = totalBytesRead.load();
+                int64_t startFails = failCount.load();
+                if (!SleepCheck(windowMs)) return false;
+                if (failCount.load() > startFails) return false;
+                outSpeed = (double)(totalBytesRead.load() - startBytes) / (windowMs / 1000.0);
+                return true;
+            };
+            auto LogLimit = [&](int limit, double speed, const WCHAR* why) {
+                WCHAR buf[192] = { 0 };
+                swprintf_s(buf, L"동시 다운로드 %d개 (%s, 속도 %.1f MB/s)",
+                           limit, why, speed / (1024.0 * 1024.0));
+                Log(buf);
+            };
+
+            int ceiling = workersCount;      // known-good maximum
+            int64_t ceilingUntilMs = 0;      // re-probe after this time
+            double baseSpeed = 0.0;
+
+            while (!controllerStop && !abortFlag && !pauseFlag) {
+                int limit = activeLimit.load();
+
+                // Baseline measurement at current limit.
+                double speed = 0.0;
+                if (!Measure(4000, speed)) {
+                    if (controllerStop || abortFlag || pauseFlag) break;
+                    int cut = limit / 2;
+                    if (cut < 1) cut = 1;
+                    if (cut != limit) {
+                        activeLimit.store(cut);
+                        ceiling = cut;
+                        ceilingUntilMs = NowMs() + 30000;
+                        LogLimit(cut, speed, L"실패로 축소");
+                    }
+                    baseSpeed = 0.0;
+                    continue;
+                }
+                baseSpeed = speed;
+
+                // Speed collapsed vs earlier baseline: back off one.
+                // (Handled implicitly: trial below will not help, but a
+                // drop with failures is caught above.)
+
+                bool canProbe = limit < workersCount &&
+                                limit < ceiling &&
+                                NowMs() >= ceilingUntilMs;
+                if (!canProbe) {
+                    // At ceiling: idle-check, re-probe after ceiling expiry.
+                    if (!SleepCheck(4000)) break;
+                    continue;
+                }
+
+                // Trial: one more connection, measure again.
+                activeLimit.store(limit + 1);
+                double trialSpeed = 0.0;
+                bool trialOk = Measure(4000, trialSpeed);
+                if (!trialOk) {
+                    if (controllerStop || abortFlag || pauseFlag) break;
+                    activeLimit.store(limit);
+                    ceiling = limit;
+                    ceilingUntilMs = NowMs() + 30000;
+                    LogLimit(limit, trialSpeed, L"늘렸더니 실패, 되돌림");
+                    continue;
+                }
+                if (trialSpeed > baseSpeed * 1.10) {
+                    LogLimit(limit + 1, trialSpeed, L"속도 상승, 유지");
+                    // Keep limit+1; loop re-measures and may probe again.
+                } else {
+                    activeLimit.store(limit);
+                    ceiling = limit;
+                    ceilingUntilMs = NowMs() + 30000;
+                    LogLimit(limit, trialSpeed, L"속도 증가 없음, 되돌림");
+                }
+            }
+        });
+    }
+    auto WaitForSlot = [&](int w) -> bool {
+        while (!abortFlag && !pauseFlag && w >= activeLimit.load()) {
+            bool anyWork = false;
+            for (int c = 0; c < workersCount; ++c) {
+                if (sliceCurrent[c].load() < sliceEnd[c]) { anyWork = true; break; }
+            }
+            if (!anyWork) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+        return !abortFlag && !pauseFlag;
+    };
+
     std::mutex retryMutex;
     std::vector<int> retryQueue;
     std::atomic<int> retryIndex{ 0 };
@@ -415,23 +635,59 @@ bool HlsDownloader::DownloadHlsStream(
         std::string segData;
         int statusCode = 0;
 
-        for (int attempt = 0; attempt < 5 && !abortFlag && !pauseFlag; ++attempt) {
-            if (HttpEngine::DownloadBuffer(segUrl, referer, cookies, segData, abortFlag, L"", &statusCode)) {
+        if (segmentProvider) {
+            // Segments come from the browser extension (the edge 403s
+            // any non-browser fetch). Wait once cleanly for the content
+            // script to fetch and relay this segment.
+            if (!abortFlag && !pauseFlag && segmentProvider(idx, segUrl, segData, abortFlag)) {
                 segOk = true;
-                break;
             }
-
-            // If 401 or 403 occurs and we have a token refresher, fetch a fresh token immediately
-            if ((statusCode == 401 || statusCode == 403) && tokenRefresher) {
-                std::lock_guard<std::mutex> lock(tokenMutex);
-                std::wstring newToken;
-                if (tokenRefresher(newToken) && !newToken.empty()) {
-                    currentToken = newToken;
-                    segUrl = ReplaceOrAppendToken(baseSegUrl, currentToken);
+        } else {
+            int consecutive404 = 0;
+            for (int attempt = 0; attempt < 5 && !abortFlag && !pauseFlag; ++attempt) {
+                WaitCooldown();
+                if (abortFlag || pauseFlag) break;
+                if (HttpEngine::DownloadBuffer(segUrl, referer, cookies, segData, abortFlag, L"", &statusCode)) {
+                    segOk = true;
+                    break;
                 }
-            }
 
-            std::this_thread::sleep_for(std::chrono::milliseconds(500 * (attempt + 1)));
+                // 404/410: some CDNs (qooglecdn->tiktokcdn) 404 per-host, so
+                // retry a few times with backoff before giving up on the
+                // segment; the retry queue gives it another round later.
+                if (statusCode == 403 || statusCode == 404 || statusCode == 410 || statusCode == 429) {
+                    TriggerCooldown(3000);
+                    consecutive404++;
+                    Log(L"세그먼트 " + std::to_wstring(idx) + L" 실패 HTTP " +
+                        std::to_wstring(statusCode) + L" (시도 " +
+                        std::to_wstring(attempt + 1) + L"/5)");
+                    if (consecutive404 >= 3 && !(statusCode == 403 && tokenRefresher)) {
+                        if (!permanentlyMissing[idx]) {
+                            permanentlyMissing[idx] = 1;
+                            permanentMissingCount++;
+                        }
+                        break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1000 * consecutive404));
+                    continue;
+                }
+                Log(L"세그먼트 " + std::to_wstring(idx) + L" 실패 HTTP " +
+                    std::to_wstring(statusCode) + L" (시도 " +
+                    std::to_wstring(attempt + 1) + L"/5)");
+                consecutive404 = 0;
+
+                // If 401 or 403 occurs and we have a token refresher, fetch a fresh token immediately
+                if ((statusCode == 401 || statusCode == 403) && tokenRefresher) {
+                    std::lock_guard<std::mutex> lock(tokenMutex);
+                    std::wstring newToken;
+                    if (tokenRefresher(newToken) && !newToken.empty()) {
+                        currentToken = newToken;
+                        segUrl = ReplaceOrAppendToken(baseSegUrl, currentToken);
+                    }
+                }
+
+                std::this_thread::sleep_for(std::chrono::milliseconds(500 * (attempt + 1)));
+            }
         }
 
         if (segOk) {
@@ -440,7 +696,7 @@ bool HlsDownloader::DownloadHlsStream(
                 out.write(segData.data(), segData.size());
                 out.close();
 
-                alreadyDone[idx] = true;
+                alreadyDone[idx] = 1;
                 int chunkDone = ++sliceCompleted[targetChunk];
                 int gDone = ++completedCount;
                 int64_t bRead = (totalBytesRead += segData.size());
@@ -452,6 +708,7 @@ bool HlsDownloader::DownloadHlsStream(
                 return true;
             }
         }
+        failCount.fetch_add(1);
         return false;
     };
 
@@ -459,35 +716,24 @@ bool HlsDownloader::DownloadHlsStream(
 
     for (int w = 0; w < workersCount; ++w) {
         workers.emplace_back([&, w]() {
-            // Phase 1: Download assigned slice + work-steal
+            // Phase 1: take segments from the slice with the most
+            // remaining work, so the adaptive limit controls how many
+            // workers actually download at once.
             while (!abortFlag && !pauseFlag) {
-                int targetChunk = w;
-                int idx = sliceCurrent[w].fetch_add(1);
-
-                if (idx >= sliceEnd[w]) {
-                    // Own slice finished; steal from the slice with the most remaining work
-                    int bestChunk = -1;
-                    int maxRemaining = 1;
-                    for (int other = 0; other < workersCount; ++other) {
-                        int cur = sliceCurrent[other].load();
-                        int rem = sliceEnd[other] - cur;
-                        if (rem > maxRemaining) {
-                            maxRemaining = rem;
-                            bestChunk = other;
-                        }
-                    }
-
-                    if (bestChunk >= 0) {
-                        idx = sliceCurrent[bestChunk].fetch_add(1);
-                        if (idx < sliceEnd[bestChunk]) {
-                            targetChunk = bestChunk;
-                        } else {
-                            break; // No more work to steal
-                        }
-                    } else {
-                        break; // All slices completed
+                if (!WaitForSlot(w)) break;
+                int bestChunk = -1;
+                int maxRemaining = 0;
+                for (int other = 0; other < workersCount; ++other) {
+                    int rem = sliceEnd[other] - sliceCurrent[other].load();
+                    if (rem > maxRemaining) {
+                        maxRemaining = rem;
+                        bestChunk = other;
                     }
                 }
+                if (bestChunk < 0) break; // All slices completed
+                int targetChunk = bestChunk;
+                int idx = sliceCurrent[bestChunk].fetch_add(1);
+                if (idx >= sliceEnd[bestChunk]) continue;
 
                 if (idx < 0 || idx >= totalSegments) break;
 
@@ -496,7 +742,7 @@ bool HlsDownloader::DownloadHlsStream(
                 }
 
                 if (!DownloadSegment(idx, targetChunk)) {
-                    if (!abortFlag && !pauseFlag) {
+                    if (!abortFlag && !pauseFlag && !segmentProvider) {
                         std::lock_guard<std::mutex> lock(retryMutex);
                         retryQueue.push_back(idx);
                     }
@@ -505,6 +751,15 @@ bool HlsDownloader::DownloadHlsStream(
 
             // Phase 2: Process any segments that temporarily failed
             while (!abortFlag && !pauseFlag) {
+                if (w >= activeLimit.load()) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                    // Still let idle workers exit when retry queue is drained
+                    {
+                        std::lock_guard<std::mutex> lock(retryMutex);
+                        if (retryIndex.load() >= (int)retryQueue.size()) break;
+                    }
+                    continue;
+                }
                 int rIdx = -1;
                 {
                     std::lock_guard<std::mutex> lock(retryMutex);
@@ -525,8 +780,9 @@ bool HlsDownloader::DownloadHlsStream(
                         }
                     }
 
-                    // Retry up to 8 times with backoff
-                    for (int retryAttempt = 0; retryAttempt < 8 && !abortFlag && !pauseFlag; ++retryAttempt) {
+                    // Retry with backoff (fewer rounds for 404-missing segments)
+                    int maxRetry = permanentlyMissing[rIdx] ? 3 : 8;
+                    for (int retryAttempt = 0; retryAttempt < maxRetry && !abortFlag && !pauseFlag; ++retryAttempt) {
                         if (DownloadSegment(rIdx, ownerChunk)) {
                             break;
                         }
@@ -547,8 +803,16 @@ bool HlsDownloader::DownloadHlsStream(
     for (auto& t : workers) {
         if (t.joinable()) t.join();
     }
+    controllerStop.store(true);
+    if (controller.joinable()) controller.join();
 
-    if (abortFlag || pauseFlag || completedCount.load() < totalSegments) {
+    int doneCount = completedCount.load();
+    int missCount = permanentMissingCount.load();
+    Log(L"세그먼트 수신 종료: 완료 " + std::to_wstring(doneCount) + L"/" +
+        std::to_wstring(totalSegments) + L", 누락 " + std::to_wstring(missCount) + L"개");
+    // Never merge a partial file and call it complete: missing segments
+    // mean failure, cache stays for resume.
+    if (abortFlag || pauseFlag || doneCount < totalSegments) {
         // DO NOT delete already downloaded segment files!
         // They remain safely in cacheDir for instant lossless resume!
         return false;
@@ -560,6 +824,7 @@ bool HlsDownloader::DownloadHlsStream(
         outPath = outPath.substr(0, outPath.length() - 5) + L".mp4";
     }
 
+    Log(L"세그먼트 병합 중...");
     // Merge segments sequentially into target file
     HANDLE hTarget = CreateFileW(
         outPath.c_str(),
@@ -590,8 +855,9 @@ bool HlsDownloader::DownloadHlsStream(
         DeleteFileW(initSegFile.c_str());
     }
 
-    // 2. Write all media segments sequentially
+    // 2. Write all media segments sequentially (skip permanently missing 404 segments if partial merge allowed)
     for (int i = 0; i < totalSegments; ++i) {
+        if (!alreadyDone[i]) continue;
         std::ifstream in(segFiles[i], std::ios::binary);
         if (in) {
             while (in.read(buffer.data(), buffer.size()) || in.gcount() > 0) {
@@ -606,6 +872,25 @@ bool HlsDownloader::DownloadHlsStream(
     CloseHandle(hTarget);
     RemoveDirectoryW(cacheDir.c_str());
     return true;
+}
+
+bool HlsDownloader::DownloadHlsStreamFromContent(
+    const std::wstring& playlistUrl,
+    const std::wstring& playlistContent,
+    const std::wstring& targetFilePath,
+    const std::wstring& referer,
+    const std::wstring& cookies,
+    int maxWorkers,
+    std::atomic<bool>& abortFlag,
+    std::atomic<bool>& pauseFlag,
+    HlsProgressCallback progressCallback,
+    TokenRefreshCallback tokenRefresher,
+    SegmentProviderCallback segmentProvider,
+    HlsLogCallback logCallback
+) {
+    return DownloadHlsStream(
+        playlistUrl, targetFilePath, referer, cookies, maxWorkers,
+        abortFlag, pauseFlag, progressCallback, tokenRefresher, &playlistContent, segmentProvider, logCallback);
 }
 
 bool HlsDownloader::IsYtDlpAvailable(std::wstring& outPath) {
@@ -961,7 +1246,8 @@ static bool DownloadWithYtDlpSingleAttempt(
     HlsDownloader::YtDlpProgressCallback progressCallback,
     std::wstring* pOutError,
     bool isAudioOnly = false,
-    const std::wstring& audioFormat = L"mp3"
+    const std::wstring& audioFormat = L"mp3",
+    const std::wstring& referer = L""
 ) {
     std::wstring cookieFilePath = CreateTempCookieFile(cookies);
     TempCookieFileCleanup cookieCleanup{ cookieFilePath };
@@ -985,10 +1271,23 @@ static bool DownloadWithYtDlpSingleAttempt(
         formatOpt = L"-f \"bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b/best\" --merge-output-format mp4";
     }
 
+    // javideo.net: the vid-snap edge rejects non-browser TLS fingerprints
+    // (WinHTTP/curl get 403 even with browser headers). Impersonate Chrome
+    // so yt-dlp's requests look like a real browser.
+    std::wstring impersonateOpt;
+    std::wstring refererOpt;
+    if (cleanUrl.find(L"play.javideo.net/v/") != std::wstring::npos) {
+        impersonateOpt = L" --impersonate chrome";
+        if (!referer.empty()) {
+            refererOpt = L" --referer \"" + referer + L"\"";
+        }
+    }
     std::wstring cmd = L"\"" + ytDlpPath + L"\" --encoding utf-8 --no-playlist --newline --no-warnings "
                        + formatOpt
                        + ffmpegOpt
-                       + cookieOpt +
+                       + cookieOpt
+                       + impersonateOpt
+                       + refererOpt +
                        L" -o \"" + outPath + L"\" \"" + cleanUrl + L"\"";
 
     SECURITY_ATTRIBUTES sa = { sizeof(SECURITY_ATTRIBUTES), NULL, TRUE };
@@ -1003,6 +1302,21 @@ static bool DownloadWithYtDlpSingleAttempt(
     si.wShowWindow = SW_HIDE;
 
     PROCESS_INFORMATION pi = { 0 };
+    // [DEBUG] Log yt-dlp command line + captured stderr to the debug log
+    // so a failed run (e.g. javideo impersonation) can be diagnosed.
+    {
+        WCHAR tmpPath[MAX_PATH] = { 0 };
+        GetTempPathW(MAX_PATH, tmpPath);
+        std::wstring logPath = std::wstring(tmpPath) + L"easydownload-debug.log";
+        std::wofstream lg(logPath, std::ios::app);
+        if (lg) {
+            SYSTEMTIME st = { 0 };
+            GetLocalTime(&st);
+            lg << L"[" << st.wHour << L":" << st.wMinute << L":" << st.wSecond << L"] "
+               << L"yt-dlp cmd=" << cmd << L"\n";
+            lg.flush();
+        }
+    }
     std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
     cmdBuf.push_back(0);
 
@@ -1185,6 +1499,7 @@ bool HlsDownloader::DownloadWithYtDlp(
     const std::wstring& videoPageUrl,
     const std::wstring& targetFilePath,
     std::atomic<bool>& abortFlag,
+    const std::wstring& referer,
     YtDlpProgressCallback progressCallback,
     const std::wstring& cookies,
     std::wstring* pOutError,
@@ -1221,18 +1536,117 @@ bool HlsDownloader::DownloadWithYtDlp(
     }
 
     bool ok = DownloadWithYtDlpSingleAttempt(
-        ytDlpPath, ffmpegOpt, cleanUrl, outPath, cookies, abortFlag, progressCallback, pOutError, isAudioOnly, audioFormat
+        ytDlpPath, ffmpegOpt, cleanUrl, outPath, cookies, abortFlag, progressCallback, pOutError, isAudioOnly, audioFormat, referer
     );
 
     // Fallback: If failed with cookies, retry once without cookies for public videos
     if (!ok && !abortFlag && !cookies.empty()) {
         if (pOutError) pOutError->clear();
         ok = DownloadWithYtDlpSingleAttempt(
-            ytDlpPath, ffmpegOpt, cleanUrl, outPath, L"", abortFlag, progressCallback, pOutError, isAudioOnly, audioFormat
+            ytDlpPath, ffmpegOpt, cleanUrl, outPath, L"", abortFlag, progressCallback, pOutError, isAudioOnly, audioFormat, referer
         );
     }
 
     return ok;
+}
+
+bool HlsDownloader::ExportPartialVideo(
+    const std::wstring& srcPath,
+    int64_t prefixBytes,
+    const std::wstring& outPath,
+    std::wstring& outError
+) {
+    outError.clear();
+    if (srcPath.empty() || !PathFileExistsW(srcPath.c_str())) {
+        outError = L"원본 파일이 디스크에 존재하지 않습니다.";
+        return false;
+    }
+    if (prefixBytes <= 0) {
+        outError = L"0바이트부터 연속으로 수신된 구간이 없습니다.";
+        return false;
+    }
+
+    std::wstring ffmpegDir = FindFfmpegLocation();
+    if (ffmpegDir.empty()) {
+        outError = L"ffmpeg.exe를 찾을 수 없습니다.\n프로그램 폴더 또는 tools 폴더, 혹은 시스템 PATH에 ffmpeg.exe를 배치해 주세요.";
+        return false;
+    }
+
+    std::wstring ffmpegExe = ffmpegDir + L"\\ffmpeg.exe";
+    std::wstring subfileInput = L"subfile,,start,0,end," + std::to_wstring(prefixBytes) + L",,:" + srcPath;
+    std::wstring cmdLine = L"\"" + ffmpegExe + L"\" -hide_banner -v error -fflags +discardcorrupt -err_detect ignore_err -i \"" +
+                           subfileInput + L"\" -c copy -movflags +faststart -y \"" + outPath + L"\"";
+
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+    HANDLE hReadPipe = NULL, hWritePipe = NULL;
+    CreatePipe(&hReadPipe, &hWritePipe, &sa, 0);
+    if (hReadPipe) SetHandleInformation(hReadPipe, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOW si = { sizeof(si) };
+    si.dwFlags = STARTF_USESHOWWINDOW | (hWritePipe ? STARTF_USESTDHANDLES : 0);
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = hWritePipe;
+    si.hStdError = hWritePipe;
+
+    PROCESS_INFORMATION pi = { 0 };
+    std::vector<WCHAR> cmdBuf(cmdLine.begin(), cmdLine.end());
+    cmdBuf.push_back(L'\0');
+
+    BOOL started = CreateProcessW(
+        NULL, cmdBuf.data(), NULL, NULL, TRUE,
+        CREATE_NO_WINDOW, NULL, NULL, &si, &pi
+    );
+    if (hWritePipe) CloseHandle(hWritePipe);
+
+    if (!started) {
+        if (hReadPipe) CloseHandle(hReadPipe);
+        outError = L"ffmpeg 실행에 실패했습니다.";
+        return false;
+    }
+
+    std::string errLog;
+    if (hReadPipe) {
+        char buf[1024];
+        DWORD dwRead = 0;
+        while (ReadFile(hReadPipe, buf, sizeof(buf) - 1, &dwRead, NULL) && dwRead > 0) {
+            errLog.append(buf, dwRead);
+        }
+        CloseHandle(hReadPipe);
+    }
+
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exitCode = 1;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+
+    bool outValid = false;
+    WIN32_FILE_ATTRIBUTE_DATA fad = { 0 };
+    if (GetFileAttributesExW(outPath.c_str(), GetFileExInfoStandard, &fad)) {
+        LARGE_INTEGER li;
+        li.LowPart = fad.nFileSizeLow;
+        li.HighPart = fad.nFileSizeHigh;
+        outValid = (li.QuadPart > 1024);
+    }
+
+    if (exitCode != 0 || !outValid) {
+        DeleteFileW(outPath.c_str());
+        if (errLog.find("moov atom not found") != std::string::npos) {
+            outError = L"이 영상은 메타데이터(moov)가 파일 맨 끝에 있어 앞부분만으로는 재생 파일을 생성할 수 없습니다.\n(PikPak 로그인 후 '내 픽팍에 저장'으로 전체 다운로드가 필요합니다)";
+        } else {
+            int wlen = MultiByteToWideChar(CP_UTF8, 0, errLog.data(), (int)errLog.size(), NULL, 0);
+            std::wstring wErr;
+            if (wlen > 0) {
+                wErr.resize(wlen);
+                MultiByteToWideChar(CP_UTF8, 0, errLog.data(), (int)errLog.size(), &wErr[0], wlen);
+            }
+            if (wErr.size() > 300) wErr = wErr.substr(0, 300);
+            outError = L"부분 영상 추출에 실패했습니다." + (wErr.empty() ? L"" : (L"\n\n" + wErr));
+        }
+        return false;
+    }
+
+    return true;
 }
 
 } // namespace EasyDownload

@@ -35,22 +35,18 @@ AI 에이전트(당신)가 개발 중 **실제로 저질렀던 치명적인 실�
     1. 도구 설치 후 필요한 환경 변수 갱신, 바이너리 검증, 후속 작업은 **에이전트가 직접 실행(`run_command`)하여 사용자가 곧바로 쓸 수 있는 상태로 완결**해 둘 것.
     2. 사용자에게 터미널 명령어를 안내할 때는 IDE 재시작 전까지 환경 변수가 상속되지 않는 문제를 감안하여 **무조건 검증된 절대 경로**를 기본으로 제공할 것.
 - **배포 산출물 중복 생성 및 패치 수정 시 버전(Version) 미갱신 금지**:
-  - 배포 아카이브는 중복 파일 없이 **단일 표준 버전 명칭(예: `easydownload_v1.0.0_Portable.zip`) 딱 1개만** 정갈하게 생성할 것.
-  - 코드/리소스 수정 및 배포가 발생하면 반드시 **시맨틱 버저닝(SemVer) 규칙에 따라 버전 번호를 명확히 상향(`v1.0.0` ➡️ `v1.0.1`)**하여 릴리스할 것.
-- **설치 프로그램(Setup.exe) 생성 시 외부 도구 탐색 낭비 금지 및 EasyInstall 표준 파이프라인 준수**:
-  - **실제 실수**: 설치 프로그램(Setup.exe) 생성 지시를 받았을 때, 프로젝트 환경에 구축된 자체 빌더를 확인하지 않고 Inno Setup(`iscc`), NSIS(`makensis`) 등 엉뚱한 외부 도구를 찾으며 헤매고 시간을 지체함. 동일 워크스페이스 그룹(`D:\coding\visualstudio\easyinstall`)에 전용 인스톨러 빌더가 이미 완성되어 있음에도 이를 즉시 활용하지 못함.
-  - **방지 원칙 (표준 배포 패키징 파이프라인)**:
-    1. **단일 설치 파일 빌더 절대 경로**:  
-       `& "D:\coding\visualstudio\easyinstall\bin\Release\easyinstall.exe" -i "<입력_바이너리_또는_폴더>" -o "<출력경로>\Setup.exe" -n "<프로그램명>" -v "<버전>" -p "ai-open.kr" -m "<메인_exe명>"`  
-       *(예: `& "D:\coding\visualstudio\easyinstall\bin\Release\easyinstall.exe" -i "D:\coding\visualstudio\easydownload\bin\Release" -o "D:\coding\visualstudio\easydownload\EasyDownload_Setup.exe" -n "EasyDownload" -v "1.4.7" -p "ai-open.kr" -m "easydownload.exe"`)*
+  - 포터블(`*_Portable.zip`)은 생성하지 않으며, `dist\` 폴더에는 **`EasyDownload_v<버전>_Setup.exe`** 와 이를 압축한 **`EasyDownload_v<버전>_Setup.zip`** 딱 2개만 유지할 것(구버전 삭제).
+  - 코드/리소스 수정 및 배포가 발생하면 반드시 **시맨틱 버저닝(SemVer) 규칙에 따라 버전 번호를 명확히 상향**하고, `src\easydownload.rc`(`ProductVersion`/`FILEVERSION`)와 `src\ui\MainWindow.cpp`의 `AiOpenUpdater::CheckAndUpdateAsync(..., L"easydownload", L"EasyDownload", L"<버전>")` 버전을 함께 갱신할 것.
+- **설치 프로그램(Setup.exe) 및 압축본(Setup.zip) 생성 시 EasyInstall 표준 파이프라인 준수**:
+  - **방지 원칙 (표준 배포 패키징 & 서버 배포 파이프라인)**:
+    1. **원스톱 패키징 스크립트 실행 (`dist\` 출력 필수)**:  
+       `& "D:\coding\visualstudio\package_dist.ps1" -InputPath "D:\coding\visualstudio\easydownload\bin\Release" -Name "EasyDownload" -Version "<버전>" -MainExe "easydownload.exe"`
        > [!CAUTION]
-       > **단일 파일 vs 폴더 패키징 맹점 방지**: DLL(`WinDivert.dll`), 드라이버(`WinDivert64.sys`), 확장 프로그램 등 동적 의존 파일이 있는 프로젝트에서 `-i`에 단일 `exe` 경로만 전달하면 부속 파일들이 패키징에서 전부 누락됨. 이로 인해 설치 후 기존 구버전 DLL이 잔존하거나 DLL이 없어 `프로시저 시작 지점(WinDivertShutdown 등)을 찾을 수 없습니다` 오류가 발생함. 따라서 반드시 **바이너리 전체가 빌드된 폴더(`bin\Release`)를 `-i`로 전달**하여 모든 종속 파일이 100% 동봉되도록 할 것!
-    2. **무설치 포터블 압축 아카이브 생성**:  
-       `powershell -Command "Compress-Archive -Path '<바이너리_경로>' -DestinationPath '<출력경로>\<프로그램명>_portable.zip' -Force"`
-    3. 설치 파일 생성 요구 시 타사 도구(`iscc`, `makensis` 등)를 일절 찾지 말고, 위 `easyinstall.exe` 절대 경로를 이용하여 즉시 1초 만에 원스톱으로 빌드할 것.
-    4. **인스톨러(Setup.exe)의 기존 프로세스 감지 시 대상 디렉터리 종속 맹점 방지 원칙**:
-       - `findRunningProcesses`에서 프로세스를 감지할 때 단순히 `targetDir` 내부 경로만 검사하면, 사용자가 포터블 폴더, 개발/빌드 폴더(`bin\Release`), 혹은 이전 경로에서 실행 중인 동일 프로그램을 감지하지 못하고 그냥 지나쳐 창이 닫히지 않고 설치되는 결함이 발생함.
-       - 반드시 `curExe == mainExeName`을 최우선 검사하여 **어느 경로에서 실행 중이든 동일한 실행 파일명이면 무조건 프로세스 종료 대상(PID)에 포함**시켜, 100% 안전하게 창을 닫고 교체 설치를 완결할 것.
+       > **단일 파일 vs 폴더 패키징 맹점 방지**: DLL(`WinDivert.dll`), 드라이버(`WinDivert64.sys`), 확장 프로그램 등 동적 의존 파일이 있으므로 반드시 **바이너리 전체가 빌드된 폴더(`bin\Release`)를 `-InputPath`로 전달**하여 모든 종속 파일이 100% 동봉되도록 할 것!
+    2. **통합 서버 배포 (`https://ai-open.kr/programs/`)**:  
+       `& "D:\coding\visualstudio\deploy_programs.ps1"` 실행하여 서버 업로드·`index.html`·`versions.json` 자동 갱신(GitHub Releases 링크/커맨드 사용 금지).
+    3. **인스톨러(Setup.exe)의 기존 프로세스 감지 시 대상 디렉터리 종속 맹점 방지 원칙**:
+       - `findRunningProcesses`에서 `curExe == mainExeName`을 최우선 검사하여 어느 경로에서 실행 중이든 동일 실행 파일명이면 프로세스 종료 대상(PID)에 포함시켜 안전하게 교체 설치할 것.
 
 ### 🛠️ 도구 사용 실수 방지: `replace_file_content` 줄 번호 포함 금지
 - **실제 실수**: `view_file`로 확인한 내용 앞의 줄 번호(`136: `, `150: ` 등)를 복사해 `TargetContent`나 `ReplacementContent`에 전달했다가 `chunk 0: target content not found` 에러를 반복 유발함.
@@ -1172,3 +1168,325 @@ AI 에이전트(당신)가 개발 중 **실제로 저질렀던 치명적인 실�
 - **빌드**: EasyDownload.exe 996,352 bytes, v1.8.5.0, 오류 0개. Setup `EasyDownload_v1.8.5_Setup.exe` 27,711,749 bytes + `EasyDownload_v1.8.5_Setup.zip` 27,463,626 bytes (프로젝트 폴더 + `~/workspace/` 복사본, v1.8.4 파일 삭제). GitHub 릴리즈 v1.8.5 배포 완료 (커밋 1222bdf, 태그 v1.8.5, 릴리즈 id 465686191, 에셋 2개).
 - **주의**: 이미 받은 43개 파일의 잘못된 이름은 이 수정으로 안 고쳐짐 (이미 저장된 파일). 사용자가 직접 지우거나, Muse가 일괄 이름 바꾸기 스크립트로 정리 가능 (다운로드 폴더 위치 필요).
 - **PENDING USER TEST**: v1.8.5 설치 후 filecrypt 컨테이너 다운로드 → 파일명이 `Game.part01.rar`처럼 깨끗하게 나오는지 확인.
+## v1.7.6 확장 (2026-12-03) — javideo.net HLS 감지
+- **증상 (사용자 보고)**: javideo.net 동영상 페이지에서 EasyDownload 확장 프로그램이 영상 주소를 못 가져옴.
+- **원인**: javideo 영상은 정적 페이지에 없음. Play → iframe `play.javideo.net/embed/{uuid}` 삽입 → 임베드 JS가 `GET /api/playlist-token/{uuid}`로 토큰을 받아 `/v/{token}` HLS 매니페스트를 로드. 매니페스트 URL에 `.m3u8` 확장자가 없고, 서버가 `application/vnd.apple.mpegurl` Content-Type도 안 보내주는 것으로 보임 (플레이어 JS가 소스 타입을 직접 지정). 그래서 background.js의 URL 매칭(`.m3u8`)도, Content-Type 매칭도 둘 다 빗나감. 직접 API 호출은 Cloudflare 403 (WinHTTP 불가) — 반드시 실제 브라우저(확장 프로그램) 경유.
+- **수정 (background.js)**: `onResponseStarted`의 `isPlaylist` 판정에 `url.includes("play.javideo.net/v/")` 추가 → `/v/{token}` 매니페스트를 HLS로 인식해 앱 HlsDownloader로 넘김. `parseM3u8Variants`는 javideo URL일 때만 `fetch`에 `credentials: "include"`를 넣어 쿠키(cf_clearance)를 보내 Cloudflare를 통과 (다른 사이트 fetch는 건드리지 않음).
+- **버전**: 확장 manifest 1.7.5 → 1.7.6. background.js + manifest.json을 3곳에 동기화 완료 (소스 extension/ + bin\Release\extension/ + 설치 위치 C:\Program Files\EasyDownload\extension/).
+- **PENDING USER TEST**: 크롬에서 확장 프로그램 다시 로드(chrome://extensions → 새로고침) → javideo 페이지에서 Play → 다운로드 버튼이 뜨는지, 눌러서 HLS 다운로드가 시작되는지 확인.
+- **빌드 (v1.8.6)**: 앱 버전 1.8.5 → 1.8.6 (easydownload.rc 4곳). MSBuild Release/x64 오류 0/경고 0. EasyDownload.exe 996,352 bytes, FileVersion 1.8.6.0. Setup `EasyDownload_v1.8.6_Setup.exe` 27,688,111 bytes + `EasyDownload_v1.8.6_Setup.zip` 27,440,030 bytes (프로젝트 폴더, 구 v1.8.5 파일 삭제).
+
+## v1.8.7 확장 1.7.7 (2026-12-03) — javideo.net 감지 2차 수정
+- **증상**: v1.8.6(확장 1.7.6) 설치 + 확장 새로고침 후에도 javideo 영상이 목록에 안 뜸.
+- **원인 추정**: webRequest(`/v/` 패턴)만으로는 부족했음. 임베드 플레이어의 `<video>`는 `<hlsjs-video>` 커스텀 엘리먼트의 shadow DOM 안에 있어 `querySelector("video")`로 안 보이고, currentSrc는 blob: URL이라 다운로드 불가. 매니페스트 요청 타이밍을 놓치면 webRequest도 못 잡음.
+- **수정**: (1) content.js iframe 스니퍼에 `checkHlsJsVideo()` 추가 — `<hlsjs-video>` 엘리먼트의 `source` 프로퍼티(`{src: 매니페스트 URL}`)를 직접 읽어 `videoDetected`로 보고. MutationObserver + 1초 폴링으로 비동기 세팅에도 대응. (2) background.js `videoDetected` 핸들러의 `parseM3u8Variants` 호출 조건에 `play.javideo.net/v/` 추가 (재생시간/용량 계산용).
+- **버전**: 확장 1.7.6 → 1.7.7, 앱 1.8.6 → 1.8.7. node --check content.js/background.js 통과. 3곳 동기화 완료. Setup `EasyDownload_v1.8.7_Setup.exe` 27,679,354 bytes + zip 27,431,256 bytes (구 v1.8.6 삭제).
+- **PENDING USER TEST**: 확장 새로고침 후 javideo 페이지를 **새 탭으로** 열고 Play → 목록에 HLS 영상이 뜨는지 확인 (이미 열린 탭은 매니페스트 요청이 지나가서 못 잡을 수 있음).
+
+## v1.8.8 확장 1.7.8 (2026-12-03) — javideo 감지 3차 수정 (상대 URL 버그)
+- **증상**: v1.8.7(확장 1.7.7) 설치 + 확장 새로고침 + 새 탭 Play 후에도 목록에 안 뜸.
+- **진짜 원인 (실수)**: `<hlsjs-video>`의 `source.src`는 절대 URL이 아니라 **상대 URL(`/v/{token}`)** 임. fetchToken이 `'/v/' + data.t`를 반환하기 때문. 그런데 checkHlsJsVideo가 `src.startsWith("http")`만 허용해서 상대 URL을 전부 버림 — 메시지를 아예 안 보낸 것. webRequest 경로는 절대 URL이라 괜찮았지만, 타이밍을 놓치면 못 잡음.
+- **수정**: content.js checkHlsJsVideo에서 상대 URL이면 `new URL(src, location.href).href`로 절대 URL로 변환 후 보고. node --check 통과.
+- **교훈**: 플레이어가 쓰는 URL이 상대 경로인지 절대 경로인지 확인하고 필터링할 것. `startsWith("http")` 필터는 상대 URL을 조용히 버린다.
+- **버전**: 확장 1.7.7 → 1.7.8, 앱 1.8.7 → 1.8.8. 3곳 동기화 완료 (설치 위치 content.js에 `new URL(src` 확인, manifest 1.7.8). Setup `EasyDownload_v1.8.8_Setup.exe` 27,699,774 bytes + zip 27,452,195 bytes (구 v1.8.7 삭제).
+- **PENDING USER TEST**: 확장 새로고침 후 javideo 새 탭 Play → 목록에 HLS 영상이 뜨는지 확인.
+
+## v1.8.9 확장 1.7.9 (2026-12-03) — javideo 감지 4차 수정 (Performance API)
+- **증상**: v1.8.8(확장 1.7.8)까지도 목록에 안 뜸.
+- **원인 추정**: `<hlsjs-video>`의 `source` 프로퍼티가 어댑터의 private 필드(`#t`)에 위임되는 구조라, isolated-world 콘텐츠 스크립트에서 읽으면 TypeError가 나고 try/catch에 삼켜져 조용히 실패할 가능성이 큼. webRequest 경로는 타이밍을 놓치면 못 잡음.
+- **수정**: content.js iframe 스니퍼에 `checkPerfHls()` 추가 — 페이지 자체의 네트워크 로그(Performance API resource entries)에서 `play.javideo.net/v/` 매니페스트 URL을 직접 찾음. shadow DOM/ private 필드와 무관하고, 이미 지나간 요청도 엔트리가 남아 있어 잡힘. MutationObserver + 1초 폴링으로 호출. 기존 checkHlsJsVideo도 유지.
+- **버전**: 확장 1.7.8 → 1.7.9, 앱 1.8.8 → 1.8.9. node --check 통과. 3곳 동기화 완료 (설치 위치 content.js에 checkPerfHls 확인). Setup `EasyDownload_v1.8.9_Setup.exe` 27,695,213 bytes + zip 27,446,281 bytes (구 v1.8.8 삭제).
+- **PENDING USER TEST**: 확장 새로고침 후 javideo 새 탭 Play → 목록에 HLS 영상이 뜨는지 확인. 안 되면 확장 서비스 워커 콘솔 에러 확인 필요.
+
+## v1.8.10 (2026-12-03) — javideo 다운로드 실패 수정 (앱 isHls 판정)
+- **증상**: v1.8.9에서 영상이 목록에 뜨는데 다운로드를 누르면 실패.
+- **원인**: 앱(MainWindow.cpp WM_EXT_VIDEO)의 `isHls` 판정이 `info->type == L"hls"`(대소문자 구분) + URL에 `.m3u8` 포함 여부만 봤음. 확장이 보내는 type은 "HLS"(대문자)이고, javideo 매니페스트 URL(`play.javideo.net/v/{token}`)에는 `.m3u8`이 없어서 `isHls=false`가 됨. 그래서 HlsDownloader가 아니라 일반 파일 다운로드로 처리했고, 매니페스트 URL을 일반 파일로 받으려다 실패.
+- **수정**: WM_EXT_VIDEO의 isHls를 type 대소문자 무시 비교 + `play.javideo.net/v/` URL 패턴 추가. WM_EXT_DOWNLOAD에도 같은 패턴 추가. HlsDownloader 자체는 URL에 `.m3u8`이 없어도 fetch+파싱이 되므로 별도 수정 불필요 (쿠키/Referer도 전달됨).
+- **버전**: 앱 1.8.9 → 1.8.10 (확장 1.7.9 변경 없음). MSBuild 오류 0/경고 0. Setup `EasyDownload_v1.8.10_Setup.exe` 27,687,287 bytes + zip 27,439,587 bytes (구 v1.8.9 삭제).
+- **PENDING USER TEST**: v1.8.10 설치 후 javideo 영상 다운로드 → HLS 다운로드가 시작되고 완료되는지 확인.
+
+## v1.8.11 (2026-12-03) — javideo 다운로드 403 수정 (리다이렉트 헤더 유실)
+- **증상**: v1.8.10에서 HLS로 인식은 되는데 매니페스트 요청이 403으로 실패. 로그 `%TEMP%\easydownload-debug.log` 확인: `DownloadBuffer status=403 url=https://play.javideo.net/v/{token}` (11:47, 11:51 두 번, 토큰 달라도 동일). curl/PowerShell로 같은 토큰 요청하면 302가 뜸 (초기 요청은 통과, 최종 응답이 403).
+- **원인**: `play.javideo.net/v/{token}`은 302로 엣지 호스트로 리다이렉트함. WinHTTP 자동 리다이렉트(`WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS`)는 크로스 호스트 302를 따라갈 때 커스텀 Cookie/Referer 헤더를 다시 안 보내고, 엣지는 Referer 없이 403을 반환함. 브라우저는 리다이렉트 때도 Referer를 보내서 통과.
+- **수정**: `HttpEngine::DownloadBuffer`를 수동 리다이렉트 처리로 교체 (최대 10홉). 각 홉마다 Referer=이전 URL, 쿠키 재전송, Set-Cookie 수집 후 다음 홉으로 전달. Location 상대/절대/프로토콜 상대 모두 해결. 기존 동작 유지 (1fichier Set-Cookie 캡처, surrit/f4s/av01 Origin, HTTP/2, 커스텀 헤더).
+- **주의**: 403 원인이 TLS 지문(WinHTTP Schannel vs Chrome)이라면 이 수정으로 안 될 수도 있음. 그 경우 브라우저 경유 등 다른 방법 필요.
+- **버전**: 앱 1.8.10 → 1.8.11 (확장 1.7.9 변경 없음). MSBuild 오류 0/경고 0. Setup `EasyDownload_v1.8.11_Setup.exe` 27,696,693 bytes + zip 27,449,810 bytes (구 v1.8.10 삭제).
+- **PENDING USER TEST**: v1.8.11 설치 후 javideo 다운로드 → HLS 다운로드 시작/완료되는지. 안 되면 로그의 최종 status 확인.
+
+## v1.8.12 (2026-12-03) — javideo 리다이렉트 진단용 로그 추가 (수정 아님)
+- **증상**: v1.8.11(수동 리다이렉트)에서도 실패. 로그를 보니 11:57 시도에서 `DownloadBuffer status=302`까지만 찍히고 다음 홉 로그가 없음. v1.8.10(자동 리다이렉트)은 최종 403까지 찍혔는데, 수동 처리에서는 302 이후가 안 보임 → Location 읽기 실패 또는 다음 홉 send/receive 실패 가능성.
+- **수정**: DownloadBuffer 리다이렉트 경로에 진단 로그 추가 — Location 헤더 값(없으면 MISSING), 다음 URL, send 실패 시 GetLastError. `%TEMP%\easydownload-debug.log`에 `DownloadBuffer-redirect` / `DownloadBuffer-next` / `DownloadBuffer-sendfail` 태그로 찍힘.
+- **버전**: 앱 1.8.11 → 1.8.12 (확장 1.7.9 변경 없음, 진단용). MSBuild 오류 0/경고 0. Setup `EasyDownload_v1.8.12_Setup.exe` 27,679,622 bytes + zip 27,433,089 bytes (구 v1.8.11 삭제).
+- **PENDING USER TEST**: v1.8.12 설치 후 javideo 다운로드 1회 시도 → 로그의 redirect/next/sendfail 줄 확인 후 원인 확정.
+
+## v1.8.13 (2026-12-03) — javideo 다운로드 yt-dlp Chrome impersonation 경유
+- **원인 확정**: 엣지(`o-lvuv4rkrnx.vid-snap-player.com`)가 브라우저가 아닌 TLS를 막음. 증거 3개: (1) curl에 브라우저 헤더+임베드 Referer까지 다 맞춰도 403 (nginx 403 페이지), (2) 사용자 크롬으로 엣지 URL 직접 열어도 403 (직접 내비게이션은 임베드 페이지 컨텍스트가 없어서 안 됨), (3) 앱 로그에서 리다이렉트는 되는데 엣지 요청이 ReceiveResponse 단계에서 실패. 즉 WinHTTP/curl의 TLS 지문이 문제.
+- **수정**: javideo HLS(`play.javideo.net/v/`)를 네이티브 HlsDownloader(WinHTTP) 대신 yt-dlp로 우회. `DownloadTask::WorkerLoop`에서 javideo를 yt-dlp 경로로 라우팅 (유튜브와 동일 경로). `HlsDownloader::DownloadWithYtDlp`/`SingleAttempt`에 referer 파라미터 추가, javideo URL일 때 `--impersonate chrome` + `--referer` 옵션 추가. yt-dlp 2026.10.26은 impersonate 지원 확인됨.
+- **버전**: 앱 1.8.12 → 1.8.13 (확장 1.7.9 변경 없음). MSBuild 오류 0/경고 0. Setup `EasyDownload_v1.8.13_Setup.exe` 27,660,603 bytes + zip 27,411,828 bytes (구 v1.8.12 삭제).
+- **PENDING USER TEST**: v1.8.13 설치 후 새 탭에서 javideo Play → 다운로드 → yt-dlp가 HLS를 받아오는지 확인. 토큰은 1회용일 수 있으니 반드시 새로 감지한 영상으로 테스트.
+
+## v1.8.13 실패 분석 (2026-12-03) — yt-dlp impersonation도 403
+- **증상**: v1.8.13(yt-dlp `--impersonate chrome`) 설치 후에도 "안되". 설치된 exe 1.8.13.0 확인됨, debug log에는 12:00:46 이후 새 기록 없음(yt-dlp 경로는 DownloadBuffer를 안 타서 로그가 안 남음).
+- **실증 (새 토큰으로 직접 테스트)**:
+  1. 브라우저에서 `/api/playlist-token/{uuid}` 열어 새 토큰 발급받음 (12:18) → `https://play.javideo.net/v/{새토큰}`.
+  2. PC에서 `yt-dlp --impersonate chrome --referer {embed}` 로 새 매니페스트 URL에 `--list-formats` → **HTTP 403 Forbidden**. impersonation만으로는 안 됨.
+  3. 진짜 크롬으로 새 매니페스트 URL을 직접 열어도(네비게이션) → 302로 엣지 이동 후 **nginx 403**. 브라우저도 직접 열면 안 됨.
+  - **결론**: 매니페스트 URL은 임베드 페이지 안에서 fetch/XHR로 가져올 때만 됨. 직접 네비게이션, yt-dlp, curl, WinHTTP 전부 403. (Sec-Fetch-Dest/Referer/쿠키 컨텍스트가 임베드 fetch일 때만 허용되는 것으로 보임.)
+- **교훈**: impersonation은 TLS 지문만 흉내낼 뿐, 엣지가 요구하는 임베드-page fetch 컨텍스트(Sec-Fetch + Referer + 쿠키)는 재현 못 함. 매니페스트는 반드시 브라우저 안에서 가져와야 함.
+
+## v1.8.14 (2026-12-03) — yt-dlp 로깅 추가 (진단용, 미배포)
+- **변경**: HlsDownloader yt-dlp 경로에 디버그 로그 추가 (yt-dlp 커맨드라인 + 캡처된 stderr를 `%TEMP%\easydownload-debug.log`에 기록). `DownloadWithYtDlp` CreateProcessW 직전에 `yt-dlp cmd=` 로그. (stderr 로그는 pOutError=capturedError 라인을 못 찾아서 미적용 — cmd 로그만 들어감.)
+- **버전**: 앱 1.8.14.0 빌드 완료(0오류/0경고). Setup은 만들지 않음 — v1.8.15가 곧바로 나와서 1.8.14는 건너뜀.
+
+## v1.8.15 (2026-12-03) — 확장 프로그램이 매니페스트 내용을 브라우저에서 가져와 앱에 전달 (확장 1.7.10)
+- **방식**: 매니페스트는 브라우저 안에서만 읽히므로, 확장 프로그램이 다운로드 클릭 시점에 매니페스트 URL을 브라우저 fetch(`credentials: "include"`, 15초 타임아웃)로 직접 가져와 그 텍스트를 `/video` POST에 `playlistContent`로 함께 보냄. 앱은 매니페스트 URL을 직접 fetch하지 않고 이 텍스트를 파싱해서 세그먼트 URL을 얻음.
+- **앱 변경**:
+  - `LocalServer.h` `VideoDetectedInfo.playlistContent` 추가; `LocalServer.cpp` /video 핸들러에서 파싱 (ExtractJsonString은 `\n`/`\uXXXX` 언이스케이프 지원 — 매니페스트 텍스트 정상 디코딩됨).
+  - `DownloadTask.h` `m_playlistContent` + Get/Set; `DownloadManager::AddTask`에 `playlistContent` 선택 파라미터 추가 (task Start 전에 설정 — race 방지); `MainWindow.cpp` WM_EXT_VIDEO에서 전달.
+  - `DownloadTask::WorkerLoop`: javideo는 `playlistContent`가 있을 때만 네이티브 HLS로 가고, 없을 때만 yt-dlp로 감 (`isJavideo = ... && m_playlistContent.empty()`).
+  - `HlsDownloader`: `ParsePlaylist`의 파싱 본문을 `ParsePlaylistContent(playlistUrl, content, ...)`로 분리. `DownloadHlsStream`에 `preFetchedContent` 선택 포인터 추가 (있으면 그걸 파싱, 없으면 기존처럼 fetch). `DownloadHlsStreamFromContent` 래퍼 추가. WorkerLoop는 `DownloadHlsStream(..., tokenRefresher, m_playlistContent.empty() ? nullptr : &m_playlistContent)`로 호출.
+  - **빌드 함정**: C2572 — 헤더와 .cpp 정의 양쪽에 `= nullptr` 기본값을 쓰면 "기본 인수 재정의" 오류. 기본값은 헤더에만 두고 .cpp 정의에서는 뺄 것.
+- **버전**: 앱 1.8.14 → 1.8.15, 확장 1.7.9 → 1.7.10 (background.js만 변경, content.js 동일). node --check 통과. MSBuild 오류 0/경고 0. Setup `EasyDownload_v1.8.15_Setup.exe` 27,641,533 bytes + zip 27,393,592 bytes (구 v1.8.13 삭제, v1.8.14 Setup은 만든 적 없음).
+- **남은 불확실성 (중요)**: 매니페스트 읽기는 해결했지만, **세그먼트(.ts)도 엣지에서 403이 날 수 있음**. 세그먼트는 앱(WinHTTP)이 직접 받는데, 매니페스트와 같은 보호가 걸려 있으면 세그먼트도 403 → 다운로드 실패. 세그먼트가 다른 호스트/느슨한 보호면 됨. 테스트에서 세그먼트 403이 확인되면 다음 단계는 확장 프로그램이 세그먼트까지 브라우저에서 받아 앱에 넘기는 방식.
+- **PENDING USER TEST**: v1.8.15 설치 → **새 탭에서 javideo Play → 다운로드** (토큰은 새로 감지한 영상으로). 매니페스트는 앱이 안 가져오고 확장이 가져오므로, 다운로드가 시작되는지/끝까지 가는지 확인. 실패하면 `%TEMP%\easydownload-debug.log`의 `DownloadBuffer status=` (세그먼트 403 여부) 확인.
+
+## v1.8.15 실패 분석 (2026-12-03) — 백그라운드 fetch는 cross-site라 403
+- **증상**: v1.8.15(앱 1.8.15.0 + 확장 1.7.10) 설치 확인됨. 그런데 다운로드가 yt-dlp로 가서 `[generic] ... 403` 오류 (스크린샷, 상태: 오류, 크기 0 B). debug log 12:32:23/12:32:32에 `yt-dlp cmd=` 두 번 찍힘 → playlistContent가 비어서 yt-dlp 경로로 간 것.
+- **원인**: 1.7.10의 downloadVideo fetch는 **백그라운드 서비스 워커**에서 실행됨. referer가 javideo.net(메인 페이지)이고 대상이 play.javideo.net이라 Sec-Fetch-Site가 cross-site → 엣지가 403. 임베드 페이지 안의 fetch(hls.js, same-origin)만 됨. 즉 백그라운드 fetch는 yt-dlp/curl과 똑같이 막힘. 1.7.10 방식은 원리적으로 안 되는 설계였음.
+- **교훈**: 매니페스트 fetch는 반드시 **콘텐츠 스크립트(임베드 페이지 안, same-origin)** 에서 해야 함. 백그라운드 워커 fetch는 cross-site라 안 됨.
+
+## v1.8.16 (2026-12-03) — 매니페스트를 임베드 페이지 안에서 가져오기 (확장 1.7.11)
+- **방식**: content.js의 `checkPerfHls()` / `checkHlsJsVideo()`를 async로 바꿔, 매니페스트 URL을 감지하면 그 자리(임베드 페이지, same-origin)에서 `fetch(url, {credentials: "same-origin"})`로 텍스트를 읽어 `videoDetected` 메시지의 stream에 `playlistContent`로 함께 보냄. background.js는 videoDetected 저장 시 playlistContent를 보존(기존 항목 업데이트 경로에도 추가)하고, downloadVideo/툴바 클릭 시 tabVideos에서 저장된 playlistContent를 우선 사용. 백그라운드 fetch는 폴백으로만 남김.
+- **앱 변경 없음** (1.8.15의 playlistContent 경로 그대로 사용). 버전만 1.8.15 → 1.8.16으로 올려서 Setup으로 새 확장을 배포.
+- **버전**: 앱 1.8.15 → 1.8.16, 확장 1.7.10 → 1.7.11 (content.js + background.js 변경). node --check 통과. MSBuild 오류 0/경고 0. Setup `EasyDownload_v1.8.16_Setup.exe` 27,635,636 bytes + zip 27,386,000 bytes (구 v1.8.15 삭제).
+- **주의 — 확장 프로그램 다시 로드 필수**: Setup으로 확장 파일만 바꿔서는 크롬이 새 코드를 안 읽음. 반드시 **chrome://extensions에서 EasyDownload 새로고침(리로드)** 하거나 크롬을 재시작한 뒤 테스트할 것. 안 그러면 1.7.10 코드가 메모리에 남아서 똑같이 실패함.
+- **남은 불확실성**: 매니페스트 읽기는 해결(예상)했지만, **세그먼트(.ts)도 엣지에서 403이 날 수 있음**. 세그먼트는 앱(WinHTTP)이 직접 받음. 세그먼트 403이면 다음 단계는 확장이 세그먼트까지 브라우저에서 받아 앱에 넘기는 방식.
+- **PENDING USER TEST**: v1.8.16 설치 → **chrome://extensions에서 EasyDownload 리로드** → 새 탭에서 javideo Play → 다운로드 → 끝까지 가는지 확인. 실패하면 `%TEMP%\easydownload-debug.log`의 `DownloadBuffer status=` (세그먼트 403 여부) 확인.
+
+## v1.8.16 실패 분석 (2026-12-03) — 매니페스트는 마스터, 상대 URL 기준이 엣지
+- **증상**: v1.8.16 설치 + 확장 리로드 후 다운로드. 이번엔 yt-dlp가 아니라 네이티브 HLS로 감 (오류 메시지 "HLS 스트림 다운로드 실패 (세그먼트 수신 차단 또는 재생 목록..."). 즉 playlistContent 전달은 성공. 그런데 크기 0 B, 오류.
+- **로그**: 12:39 `DownloadBuffer status=404 url=https://play.javideo.net/v/1080p/video.sb` (두 번). 앱이 세그먼트/변형 URL을 `https://play.javideo.net/v/1080p/video.sb`로 만들어서 404.
+- **원인**: 매니페스트는 **마스터 플레이리스트**이고 변형 URL이 상대 경로(`1080p/video.sb`). 이 상대 URL의 기준은 `/v/{token}`이 아니라 **엣지 URL**(302 리다이렉트 목적지, `o-lvuv4rkrnx.vid-snap-player.com/o/{expiry}/{sig}/202610/{uuid}/playlist.sb`가 있는 디렉토리). 앱은 playlistUrl=`/v/{token}`을 기준으로 ResolveUrl해서 틀린 URL을 만듦.
+- **교훈**: 상대 URL은 매니페스트가 실제로 받아진 최종 URL(리다이렉트 후)을 기준으로 해석해야 함. pre-fetched content를 쓸 때는 최종 URL도 함께 전달해야 함.
+
+## v1.8.17 (2026-12-03) — 미디어 플레이리스트까지 임베드 페이지에서 해결 + 기준 URL 전달 (확장 1.7.12)
+- **방식**: content.js에 `fetchMediaPlaylist(url)` 추가. 매니페스트를 임베드 페이지에서 fetch하고, 마스터면 BANDWIDTH가 가장 큰 변형을 따라가서 **미디어 플레이리스트** 텍스트 + 그 최종 URL(엣지 기준 URL)을 반환. `videoDetected`의 stream에 `playlistContent`(미디어 플레이리스트 텍스트) + `playlistBaseUrl`(최종 URL)을 함께 보냄. background.js는 둘 다 저장/전달. 앱은 `playlistBaseUrl`을 `DownloadHlsStream`의 기준 URL로 사용 (세그먼트 ResolveUrl 기준). 앱 변경: `VideoDetectedInfo.playlistBaseUrl`, `DownloadTask.m_playlistBaseUrl`, `AddTask` 파라미터, MainWindow 전달, WorkerLoop에서 `hlsBaseUrl = playlistBaseUrl ? playlistBaseUrl : m_url`.
+- **버전**: 앱 1.8.16 → 1.8.17, 확장 1.7.11 → 1.7.12 (content.js + background.js 변경). node --check 통과. MSBuild 오류 0, 경고 1 (기존 EmbeddedBrowser.cpp C4129 — 이번 변경과 무관). Setup `EasyDownload_v1.8.17_Setup.exe` 27,649,228 bytes + zip 27,402,072 bytes (구 v1.8.16 삭제).
+- **주의 — 확장 프로그램 다시 로드 필수**: chrome://extensions에서 EasyDownload 리로드 (또는 크롬 재시작) 후 테스트할 것.
+- **남은 불확실성**: 세그먼트(.ts) 자체가 엣지에서 403이 날 수 있음. 세그먼트는 앱(WinHTTP)이 직접 받음. 세그먼트 403이면 다음 단계는 확장이 세그먼트까지 브라우저에서 받아 앱에 넘기는 방식 (또는 세그먼트 URL이 엣지 서명 경로라서 WinHTTP로도 될 수 있음 — 테스트로 확인).
+- **PENDING USER TEST**: v1.8.17 설치 → 확장 리로드 → 새 탭 javideo Play → 다운로드 → 끝까지 가는지 확인. 실패하면 `%TEMP%\easydownload-debug.log`의 `DownloadBuffer status=` 확인 (세그먼트 URL이 엣지 기준인지, 403인지).
+
+## v1.8.17 실패 분석 (2026-12-03) — 세그먼트가 엣지에서 403
+- **증상**: v1.8.17 설치 + 확장 리로드 후 다운로드 시작은 되는데 0 B, 0 KB/s에서 멈춤. 상태 "다운로드 중", 분할 연결 8개. 진행 안 됨.
+- **로그**: 세그먼트 URL은 이제 엣지 기준으로 올바르게 만들어짐 (`o-lvuv4rkrnx.vid-snap-player.com/o/{expiry}/{sig}/202610/{uuid}/1080p/video{N}.png`). 그런데 전부 `DownloadBuffer status=403` (재시도해도 계속 403). 세그먼트는 `.ts`가 아니라 `.png` 이름 (fMP4/CMAF 조각을 .png로 위장).
+- **원인 확인**: curl(브라우저 헤더+Referer)도 403, yt-dlp --impersonate chrome도 403 (세그먼트 URL 직접 테스트, 2026-12-03 12:53). 즉 **매니페스트뿐 아니라 세그먼트도 브라우저가 아닌 클라이언트는 전부 막힘**. TLS 지문 문제가 아님 (impersonation도 실패) — 임베드 페이지 안에서의 fetch 문맥(Sec-Fetch 등)이 필요함.
+- **교훈**: 엣지는 매니페스트와 세그먼트 모두 "임베드 페이지 안에서 fetch한 것"만 허용. 앱(WinHTTP)이 직접 받는 건 원천적으로 안 됨. 세그먼트까지 브라우저가 받아서 앱에 넘겨줘야 함.
+
+## v1.8.18 (2026-12-03) — 세그먼트를 브라우저(콘텐츠 스크립트)가 받아 앱에 전달 (확장 1.7.13)
+- **방식**: `HlsSegmentBridge` (HlsDownloader.h/.cpp) — LocalServer `POST /hls-segment`가 세그먼트 바이트를 받아 저장하고, HLS 다운로더는 조건 변수로 기다림. `DownloadHlsStream`에 `SegmentProviderCallback` 파라미터 추가; provider가 설정되면 `DownloadSegment`가 DownloadBuffer 대신 bridge에서 기다림 (120초 타임아웃, 최대 5회 재시도). DownloadTask는 javideo HLS + playlistContent 있을 때만 provider를 넘김 (다른 사이트는 기존 DownloadBuffer 유지).
+- **확장**: content.js `fetchSegmentsToApp()` — 다운로드 클릭 시 background.js가 `fetchSegments` 메시지를 보내면, 임베드 iframe(`play.javideo.net`에서만 동작)이 미디어 플레이리스트를 파싱해 세그먼트 URL을 구하고, 각 세그먼트를 `fetch(credentials: "include")`로 받아 `POST http://127.0.0.1:18989/hls-segment` (헤더 `X-Video-Url`, `X-Segment-Index`, 본문은 바이너리 ArrayBuffer, 동시 4개)로 앱에 넘김. background.js `downloadVideo`는 `/video` POST 후 해당 비디오가 있는 탭(`tabVideos.entries()`에서 찾은 videoTabId)에 `fetchSegments` 메시지를 보냄. LocalServer CORS 허용 헤더에 `X-Video-Url, X-Segment-Index` 추가 (preflight용).
+- **버전**: 앱 1.8.17 → 1.8.18, 확장 1.7.12 → 1.7.13. node --check 통과. MSBuild 오류 0, 경고 0. Setup `EasyDownload_v1.8.18_Setup.exe` 27,787,376 bytes + zip 27,538,467 bytes (구 v1.8.17 삭제).
+- **주의 — 확장 프로그램 다시 로드 필수**: chrome://extensions에서 EasyDownload 리로드 (또는 크롬 재시작) 후 테스트할 것.
+- **남은 불확실성**: (1) 콘텐츠 스크립트에서 `http://127.0.0.1:18989`로 POST가 mixed-content/CORS preflight에서 막히지 않는지 (localhost는 secure context라 될 것으로 예상, LocalServer OPTIONS 처리 있음). (2) 세그먼트 fetch가 hls.js와 같은 CORS 조건에서 되는지 (비디오가 재생되므로 될 것으로 예상). (3) 세그먼트 수가 ~700개라 전체 완료까지 몇 분 걸릴 수 있음 (동시 4개).
+- **PENDING USER TEST**: v1.8.18 설치 → 확장 리로드 → 새 탭 javideo Play → 다운로드 → 진행률이 오르고 파일이 완성되는지 확인. 실패하면 `%TEMP%\easydownload-debug.log` 확인 (이번엔 DownloadBuffer 403이 아니라 bridge 대기 타임아웃 패턴).
+
+## v1.8.18 실패 + javideo 작업 일시 중단 (2026-12-03)
+- **v1.8.18 테스트 실패**: 사용자가 "안되" 보고 (12:58 KST). 세그먼트 브라우저 전달 방식도 안 됨. 구체적인 실패 원인(로그/스크린샷)은 이번에 확인 안 됨.
+- **사용자 결정**: "일단 포기하자" — javideo 작업 일시 중단. 나중에 다시 할 수 있음. v1.8.18 Setup은 프로젝트 폴더에 남아 있음 (EasyDownload_v1.8.18_Setup.exe 27,787,376 bytes + zip).
+- **다음에 다시 할 때 확인해야 할 것**: 세그먼트가 앱에 실제로 도착했는지 (LocalServer /hls-segment 도착 여부를 확인할 로그가 없음 — 디버그 로그에 기록 추가 필요), 콘텐츠 스크립트→127.0.0.1 POST가 CORS/mixed-content에서 막혔는지, fetchSegments 메시지가 임베드 iframe에 도달했는지, HlsSegmentBridge 대기가 타임아웃됐는지.
+
+---
+
+### 🌐 v1.8.21 (2026-12-11) — 교차 출처 임베드 iframe `Referer` 누락(403) 해결 및 `123av.com` 지원 (확장 1.7.13)
+- **실제 문제/원인**:
+  - `123av.com`은 영상 플레이어를 교차 출처 iframe(`sadie-shop.site/e/...`)에 임베드하며, iframe 내부 `<meta name="referrer" content="origin-when-cross-origin">` 정책에 의해 CDN(`freeboldspirit.site` / `freeboldpath.site`) `.m3u8` 및 TS 세그먼트(`.css`/`.svg`/`.webp` 위장) 요청 시 `Referer: https://sadie-shop.site/`를 전송함.
+  - Cloudflare CDN이 상위 페이지 주소(`Referer: https://123av.com/...`) 또는 빈 `Referer` 요청에 대해 **HTTP 403 Forbidden**으로 즉시 차단함 (`%TEMP%\easydownload-debug.log`에서 `DownloadBuffer status=403` 확인).
+  - 크롬 확장 `background.js`(`onResponseStarted`)가 `details.initiator`나 실제 요청 `Referer` 대신 `tab.url`(`https://123av.com/...`)을 `referer`로 저장하고 `parseM3u8Variants`를 호출하여 화질 파싱과 데스크톱 다운로드 모두 403 실패함. 또한 `popup.js`와 `chrome.action.onClicked`도 `v.referer` 대신 `tab.url`을 덮어쓰고 있었음.
+- **방지 원칙 (Cross-Origin Embed Referer Preservation)**:
+  1. **실제 요청 `Referer` 및 `details.initiator` 우선 보존**: `chrome.webRequest.onSendHeaders` (`["requestHeaders", "extraHeaders"]`)로 실제 전송된 `Referer` 헤더를 추적하고, 미캡처 시 `details.frameId !== 0 && details.initiator` 출처(`https://<embed-origin>/`)를 최우선 `referer`로 사용하여 `tab.url` 덮어쓰기를 원천 차단할 것.
+  2. **팝업/툴바/콘텐츠 전 구간 `v.referer` 계승**: `popup.js` 및 `chrome.action.onClicked`에서 `v.referer || tab.url` 순서를 준수하여 감지된 iframe 출처 Referer가 전송 직전 유실되지 않도록 할 것.
+  3. **직접 URL 추출 Fallback (`Jav123Extractor`)**: `123av.com/me/ws` 페이지 URL 직접 입력 시에도 임베드 iframe URL 추출 → `/stream?id=...` JSON API 호출 → `.m3u8` 및 임베드 origin `Referer` 조합으로 즉시 HLS 다운로드가 동작하도록 유지할 것.
+
+---
+
+### 🌐 v1.8.22 (2026-12-11) — `javideo.net` 브라우저 세그먼트 브리지(`HlsSegmentBridge`) 복구 및 릴레이/순차 소비 전환 (확장 1.7.14)
+- **실제 문제/실수**:
+  - `javideo.net`은 `play.javideo.net/v/{token}` 및 엣지(`vid-snap-player.com`)가 브라우저 임베드 iframe 컨텍스트 외의 요청(`curl`, `yt-dlp`, WinHTTP, 백그라운드 `fetch`)을 전부 403으로 차단함.
+  - 기존 구현(v1.8.18)이 동작하지 않았던 5가지 결함 발견:
+    1. `extension/background.js`의 `downloadVideo`가 `tabVideos.values()`로 순회하여 `videoTabId`가 미선언(`ReferenceError`) 상태였으며, 이로 인해 `fetchSegments` 메시지가 단 한 번도 전송되지 않음.
+    2. `extension/content.js`의 `fetchSegmentsToApp` 및 `chrome.runtime.onMessage` 리스너가 `if (isIframe) { ... return; }` 블록 바깥(최상위 창 영역)에 배치되어, 정작 `play.javideo.net` iframe은 리스너 등록 전에 `return`해 버리고 최상위 창은 `hostname !== "play.javideo.net"` 가드에 걸려 즉시 반환하는 데드 코드였음.
+    3. `https://play.javideo.net` 페이지 컨텍스트에서 `http://127.0.0.1:18989/hls-segment`를 직접 `fetch`하여 Chrome의 Mixed Content / Private Network Access(PNA) 차단 대상이 되었음(`LocalServer.cpp`에도 `Access-Control-Allow-Private-Network: true` 누락).
+    4. 브라우저는 세그먼트를 `0, 1, 2, ...` 순차로 전송하는 반면, C++ `DownloadHlsStream`은 8개 슬라이스(`0..N/8`, ..., `7N/8..N`)를 동시에 대기시켜 2시간 영상의 뒷부분 워커가 120s 타임아웃에 걸릴 위험이 있었음.
+    5. `HlsSegmentBridge` 대기 실패 시 Phase 2 재시도 큐가 이미 소비/제거된 세그먼트를 대상으로 `5 * 8`회 대기하며 수십 분간 정체될 수 있었음.
+- **방지 원칙**:
+  1. **iframe 전용 작업은 반드시 `if (isIframe)` 블록 내부에서 리스너/로직을 완결**하고, 최상위 창 코드와 분리하여 조기 `return`으로 누락되지 않게 할 것.
+  2. **HTTPS 페이지 → `http://127.0.0.1` 직접 `fetch` 금지(확장 릴레이 원칙)**: 콘텐츠 스크립트는 세그먼트 수신(`credentials: "include"`)만 수행하고, 바이트 전달은 `chrome.runtime.sendMessage("relayHlsSegment")`를 통해 **확장 백그라운드 서비스 워커가 `127.0.0.1`로 POST** 하도록 하여 Mixed Content/PNA 정책을 원천 회피할 것(`LocalServer`에도 `Access-Control-Allow-Private-Network: true` 병행 명시).
+  3. **브리지 소비자 순차 소비(`workersCount = 1`) & 중복 재시도 차단**: 브라우저가 `0, 1, 2, ...` 순서로 밀어넣는 브리지 모드에서는 C++ 소비자도 1워커 순차 소비 + 단일 깔끔 대기(`WaitForSegment`) + 종료/중단 시 `ClearVideo` 정리 및 `pauseFlag` 조기 깨우기로 타임아웃과 행(hang)을 원천 방지할 것.
+
+---
+
+### 🌐 v1.8.23 (2026-12-11) — 교차 출처 CDN `Access-Control-Allow-Origin: *` CORS `credentials: "include"` 차단 수정 및 브리지 진단 로그 추가 (확장 1.7.15)
+- **실제 문제/실수**:
+  - `v1.8.22` 설치 후 실제 테스트 시 `.hls_parts` 폴더까지는 생성되었으나(즉 `playlistContent` 전달 및 `DownloadHlsStream` 진입은 성공), 세그먼트 파일이 0개로 멈춤.
+  - 원인: `fetchMediaPlaylist()`는 `{ credentials: "same-origin" }`을 사용해 성공했으나, `fetchSegmentsInIframe()`은 교차 출처 CDN(`vid-snap-player.com`) 세그먼트 요청에 `{ credentials: "include" }`를 지정함.
+  - 스트리밍 CDN이 `Access-Control-Allow-Origin: *`를 반환하는 경우 Fetch/CORS 규격상 `credentials: "include"`는 무조건 `TypeError: Failed to fetch`로 거부되며, 기존 `catch (e) {}` 블록이 예외를 삼켜 0바이트 정지 상태가 발생함.
+- **방지 원칙**:
+  1. **브라우저 내 HLS 세그먼트 `fetch`는 `credentials: "same-origin"` 기본 사용**: `hls.js` 기본 동작(`withCredentials = false`)과 동일하게 `same-origin`을 기본으로 사용하여 와일드카드 CORS(`*`)와 충돌하지 않게 하고, `401`/`403` 응답 시에만 `"include"`로 폴백 재시도할 것.
+  2. **브리지 실패 삼킴(`catch {}`) 금지 및 `/bridge-log` 기록**: iframe 세그먼트 fetch 실패, `background.js` 중계 실패, `/hls-segment` 초기 도착 여부를 `%TEMP%\easydownload-debug.log`에 기록하여 즉시 원인을 추적할 수 있도록 유지할 것.
+
+---
+
+### 🧩 v1.8.24 (2026-12-11) — HLS 영구 404 세그먼트 허용 병합(90%+) 및 재시작 시 가짜 `"완료"` ETA 표시 수정
+- **실제 문제/실수**:
+  1. 일부 HLS 스트리밍 CDN에서 극소수 세그먼트가 영구적으로 `HTTP 404/410`을 반환하는 경우, 기존 `HlsDownloader`는 `404` 세그먼트도 일반 일시 오류와 동일하게 13회(`5` + `8` 백오프) 재시도한 뒤 `completedCount < totalSegments` 조건에 걸려 전체 병합을 포기하고 `false`를 반환함. 결과적으로 99% 이상 받아진 `.hls_parts` 캐시 폴더만 남고 최종 `.mp4` 파일이 생성되지 않으며, 재시작을 눌러도 영구 404 세그먼트 때문에 무한 실패가 반복됨.
+  2. `DownloadTask::WorkerLoop`가 `HlsDownloader::DownloadHlsStream` 호출 직전에 `m_speedTracker.Update(0)`을 선행 호출하여 `m_samples`에 `0` 기준점이 찍힌 상태에서, 재시작 시 이미 디스크에 존재하는 `.hls_parts` 크기(`preBytes`)가 즉시 누적 보고되어 `SpeedTracker`가 초당 수 GB/s의 가짜 속도를 산출함. 이로 인해 `GetRemainingSeconds()`가 `0`을 반환하고, `FormatEta(0)`이 `L"완료"` 문자열을 반환하여 진행률이 99.3%인 상태에서도 남은 시간(ETA) 컬럼에 `"완료"`가 표시되는 착시 결함이 발생함.
+- **방지 원칙**:
+  1. **영구 결손(`HTTP 404/410`) 세그먼트 빠른 판별 및 부분 병합 허용**: `404/410` 응답은 1회(300ms)만 재확인 후 즉시 `permanentlyMissing`으로 분류해 Phase 2 백오프 재시도를 건너뛰며, 중단/일시정지 없이 완료율 90% 이상(`doneCount * 100 >= totalSegments * 90`)이고 `doneCount + missCount >= totalSegments`이면 누락 세그먼트만 건너뛰고 정상 세그먼트를 `.mp4`로 병합 완료할 것.
+  2. **재시작(`Resume`) 캐시 바이트의 `SpeedTracker` 오염 차단 및 `FormatEta(0)` 문구 분리**: `DownloadHlsStream` 진입 전 `m_speedTracker.Update(0)`을 호출하지 말 것(첫 실제 네트워크 진행 시 `SpeedTracker`가 자연 초기화됨). 또한 `FormatEta(0)`은 완료 상태 문구(`L"완료"`) 대신 `L"1초 미만"`을 반환하도록 유지하여 진행 중 `"완료"` 오인을 방지할 것.
+
+---
+
+### 🌐 v1.8.25 (2026-12-15) — PikPak(`mypikpak.com`) 확장자 없는/래핑 스트림(`ts_downloader`, `dl-*.mypikpak.com/download/`) 감지 및 전체화면/모달 플로팅 버튼 개선 (확장 1.7.16)
+- **실제 문제/실수**:
+  1. **클라우드 드라이브형 확장자 없는 스트림 및 래핑 URL 미감지**: PikPak 원본 화질(`dl-*.mypikpak.com/download/?...&category=original`)에는 `.mp4`/`.m3u8` 확장자나 `video`/`stream`/`play` 키워드가 없고, 1080P/720P 화질은 `<video src="blob:...">` + `web-vod-xdrive.mypikpak.com/ts_downloader?...&url=<인코딩된_MP4>` + Byte-Range `206` 요청으로 재생됨. 기존 `background.js` 스니퍼는 확장자/키워드와 `Content-Length > 500KB`에만 의존해(`Content-Range` 미확인) 이를 전혀 감지하지 못함.
+  2. **최상위 창 `<video>` 보고 누락 및 `blob:` 폴백 버그**: `content.js` 최상위 창에는 `iframe`용 `notifyMedia`가 빠져 있어 `<video>` 직접 `src`를 백그라운드에 보고하지 못했고, 스트림 미감지 시 `v.currentSrc || v.src` 폴백이 `blob:` URL을 그대로 노출함.
+  3. **전체 뷰포트 모달/전체화면에서의 버튼 가림 및 헤더 충돌**: `div.file-manager-container.dark`처럼 뷰포트 상단에 딱 붙은 플레이어에서는 `top = 4px, left = right - 36px`가 상단 닫기(`X`) 버튼·헤더 영역과 겹치며, `document.body`에만 버튼을 붙여 `fullscreenElement` 진입 시 사라짐.
+- **방지 원칙**:
+  1. **래핑 URL 언래핑 + `Content-Range` 총 크기 기반 스니핑**: `background.js`에서 `ts_downloader?url=` 파라미터를 디코딩해 실제 스트림 URL을 추출하고, `206 Partial Content` 응답 시 `Content-Range`의 전체 크기를 함께 판별하여 소용량 초기 프로브 누락을 방지할 것.
+  2. **최상위 창 `<video>`/`<audio>` `videoDetected` 보고 및 `blob:` 폴백 배제**: 최상위 창에서도 유효한 `http(s)://` 미디어 소스를 `videoDetected`로 보고하되, `blob:`/`data:` URL은 다운로드 폴백에 절대 넣지 않고 `performance.getEntriesByType("resource")`로 실제 스트림을 복원할 것.
+  3. **`fullscreenElement` 대응 및 모달 헤더 안전 배치**: UI 호스트를 `document.fullscreenElement || document.body`로 동기화하고, 뷰포트 대부분을 덮는 모달 플레이어(`rect.top < 38`)에서는 상단 헤더/닫기 버튼을 피해 안전한 위치에 가시적으로 배치할 것.
+
+---
+
+### 🔄 v1.8.26 (2026-12-15) — 회전 서명 URL(PikPak) 재다운로드 시 기존 미완성 `.egpart` 구간 자동 이어받기 및 청크 재시도·동시 연결 안정화
+- **실제 문제/실수**:
+  1. `WM_EXT_VIDEO` 경로에 기존 미완성 작업 매칭이 전혀 없었고, `WM_EXT_DOWNLOAD`도 정확한 URL 일치만 확인하여, 매 방문/재생마다 `dl-*` 호스트·`fid`·`expire`·`sign`이 새로 발급되는 PikPak에서 다시 다운로드를 누르면 기존 미완성 작업(`Error`/`Paused`)과 연결되지 않고 `파일명 (1).mp4`로 0%부터 새로 받아짐.
+  2. `DownloadTask::WorkerThreadFunc`에서 `DownloadRange`가 일부 바이트를 수신한 뒤 연결이 끊어져도 `retryCount`가 `0`으로 리셋되지 않아 대용량 전송 중 누적 5회 끊김만으로 전체 워커가 종료되었고, `m_serverLimitHit`도 재시작(`WorkerLoop`) 시 리셋되지 않았음. 또한 `.egpart` 이어받기 시 이미 완료된 청크 외의 남은 미수신 구간이 워커 수보다 적을 때 분할 가속되지 못했음.
+- **방지 원칙**:
+  1. **안정 식별자(`fileid+category`) 및 `.egpart` 크기 호환 기반 자동 이어받기**: `DownloadManager::FindResumableTask`에서 `Paused`/`Error` 상태의 기존 작업을 PikPak `(fileid, category)`·대상 경로(`.egpart` + `TOTAL_BYTES` 일치)·URL 순으로 조회해 `MainWindow`(`WM_EXT_DOWNLOAD`, `WM_EXT_VIDEO`)에서 새 서명 URL/쿠키/Referer로 갱신 후 즉시 `Resume()`할 것(품질 불일치 `.egpart` 덮어쓰기 방지 포함).
+  2. **진전 시 `retryCount` 리셋 및 PikPak CDN 동시 연결 상한(최대 4)**: `DownloadRange` 시도에서 `bytesRead > 0` 진전이 있으면 `retryCount = 0`으로 초기화하고, `WorkerLoop` 진입 시 `m_serverLimitHit`를 초기화하며, `dl-*.mypikpak.com/download/` 호스트는 동시 연결을 최대 4개로 제한하고 이어받기 시 미수신 구간을 우선 정렬·분할할 것.
+
+---
+
+### 🔗 v1.8.27 (2026-12-15) — 다운로드 웹페이지 주소(`m_pageUrl`) 영구 보관 및 복사 UI 지원 (확장 1.7.17)
+- **실제 문제/실수**:
+  1. `WM_EXT_VIDEO`가 `AddTask` 호출 시 `originalUrl`/`pageUrl`을 비운 채 전달해 실제 영상을 눌렀던 웹페이지 주소(`info->pageUrl`)가 저장되지 않았고, `DownloadManager::SaveTasks()`(`tasks.dat`)도 `m_url` / `m_originalUrl` 구분 없이 4줄만 저장해 재시작 후 원 웹페이지 주소가 유실됨. 또한 `/download` 가로채기 및 컨텍스트 메뉴에서도 활성 탭의 `pageUrl`을 보내지 않았음.
+  2. `MainWindow` 우클릭 메뉴(`다운로드 주소 복사`)와 `DownloadInfoDialog`/`DownloadProgressDialog` 모두 CDN/스트림 직링크만 표시·복사할 수 있어, 만료되거나 중단된 작업을 다시 받기 위해 원래 웹페이지로 돌아갈 주소를 복사하기 어려웠음.
+- **방지 원칙**:
+  1. **직링크(`m_url`), 재추출 원본(`m_originalUrl`), 웹페이지(`m_pageUrl`) 3종 분리 보관**: `m_pageUrl`을 전용 필드로 분리해 `LinkExtractor` 경로(`m_originalUrl != m_url`)와 충돌하지 않게 유지하고, `TASKS_V2`(`tasks.dat` 하위 호환) 및 `EGPART_V2`(`PAGE_URL:`)에 모두 영속 저장할 것.
+  2. **UI 전 경로(메인 목록·우클릭 메뉴·진행/상세 창)에서 웹페이지 주소 노출 및 복사 제공**: 메인 목록 `웹페이지` 열, 우클릭 `웹페이지 주소 복사(&G)`, 진행 창·상세 정보 창의 별도 복사 버튼을 통해 언제든 원 웹페이지 주소를 복사하거나 브라우저로 열 수 있도록 유지할 것.
+
+---
+
+### 🎬 v1.8.28 (2026-12-15) — 미완성/중단 영상의 연속 수신 앞부분만 재생 가능한 MP4로 추출 (`「받은 부분만 영상 저장」`)
+- **배경 및 확인 사실**:
+  - PikPak 비로그인 공유 링크(`/s/...`) 등은 서버(`X-Xos-Err-Desc: 10`)가 파일 앞 ~55% 구간까지만 `206` 전송하고 이후 구간을 `HTTP 416`으로 차단함.
+  - 사전 할당(`Sparse`) 파일과 `.egpart` 청크 기록에서 `0`바이트부터 연속 수신된 앞부분(`prefixBytes`)은 `moov`가 앞에 있는 MP4 또는 MPEG-TS(`transcoded`)인 경우 앞부분 재생이 가능함.
+  - 단, `ffmpeg`로 앞부분을 자를 때 끝 패킷이 절단되어 `Packet corrupt` 경고가 나므로 `-fflags +discardcorrupt -err_detect ignore_err` 옵션이 없으면 종료 코드 `1`로 실패 판정됨.
+- **구현/방지 원칙**:
+  1. **`.egpart` 기반 연속 앞부분(`GetContiguousDownloadedPrefix`) 정확 산출 및 원본 보존**: `m_chunks` 또는 `.egpart` 구간을 `startByte` 순 정렬해 첫 공백 이전 연속 바이트(`prefixBytes`)만 계산하고, 원본 파일·`.egpart`는 절대 수정하지 않고 별도 `*_partial.mp4`로 저장할 것.
+  2. **`ffmpeg` `subfile` + `+discardcorrupt` 무손실 추출**: 디스크 복제 없이 `subfile,,start,0,end,<prefixBytes>,,:<srcPath>`와 `-fflags +discardcorrupt -err_detect ignore_err -c copy -movflags +faststart`로 깔끔히 추출하며, `moov atom not found` 실패 시 원인을 명확히 안내할 것.
+
+---
+
+### 📂 v1.8.29 (2026-12-15) — PikPak 내 드라이브 저장 후 파일명 누락(`Recently Saved _ PikPak Cloud`) 수정 및 `g=` 콘텐츠 해시 기반 이어받기 (확장 1.7.18)
+- **실제 문제/실수**:
+  1. PikPak에서 스트림 요청이 모달 DOM(`div.header > span.title`) 렌더링보다 먼저 감지되면 `background.js`가 탭 제목 `"Recently Saved | PikPak Cloud"`(`PikPak Cloud` 접미사 미제거)를 먼저 등록했고, 뒤이어 `content.js`가 모달의 실제 파일명을 `preferTitle: true`로 보내도 `addStream()`이 기존 `detectedStreams[idx].title`을 덮어쓰지 않았으며 `reportedTopMediaUrls` 시그니처에 `modalTitle`이 빠져 재전송도 차단됨.
+  2. 공유 링크(`/s/...`) 파일을 `내 픽팍에 저장`해 `/drive/...`로 옮기면 `fileid`가 새로 발급되는데, 기존 `ExtractPikPakIdentity`가 `fileid`만 비교해 동일 파일(`g=` gcid 콘텐츠 해시 및 `f=` 크기 일치)인데도 `(1)` 새 작업으로 생성됨.
+- **방지 원칙**:
+  1. **`addStream()` / `videoDetected`의 `preferTitle` 우선 갱신 및 DOM `span.title` 직접 추출**: `.file-manager-container > .header > .title`을 직접 읽고(`pikpak` 문자열 배제 금지), `reportedTopMediaUrls` 키에 `title`을 포함하며 `preferTitle` 또는 비제네릭 제목 수신 시 캐시와 드롭다운/다운로드 제목을 즉시 최신화할 것.
+  2. **PikPak `g=` (`gcid`) 콘텐츠 해시 기반 이어받기 매칭**: `ExtractPikPakIdentity`에서 `fileid`뿐 아니라 `g=` 파라미터를 함께 추출해 `(sameFileId || sameGcid) && sameCategory && sameSize` 조건으로 공유 링크 → 내 드라이브 간 이어받기도 자동 연결할 것.
+
+
+
+
+### 🎬 확장 1.7.19 (2026-12-18, 앱 1.8.29 유지) — javmit.com 등 `data-default-src` 지연 로드 플레이어 감지
+- **실제 문제**: javmit.com(rawx-player + hls.js + Plyr)은 재생 전 `<video>`에 `src`가 없고 실제 매니페스트가 `data-default-src="https://s5.javmit.com/<품번>/master.m3u8"`에만 있으며, 화질 버튼이 `data-src`+`data-label`(AUTO/1080P/480P), `og:video` 메타도 master를 가리킴. 기존 감지는 `currentSrc/src`(빈 값/`blob:`)와 webRequest 스니핑(재생+광고 후에만 매니페스트 요청)뿐이라 재생 전에는 다운로드 주소를 전혀 못 가져옴. CDN은 Referer 없으면 매니페스트·세그먼트 모두 403, 페이지 Referer면 200 (실측).
+- **방지 원칙**: `content.js` 최상위/iframe 모두 `currentSrc`가 http가 아니면 `data-default-src`/`data-src`로 폴백하고, 최상위에서는 화질 버튼 등 DOM에 선언된 미디어 URL(`.m3u8/.mpd/.mp4/.webm/.m4v`만, 이미지 lazy-load `data-src` 제외)과 `og:video`를 재생 전에 `videoDetected`로 보고할 것. Referer는 페이지 URL로 전달해 앱 `HlsDownloader`가 master→최고 화질 variant와 세그먼트에 그대로 쓰게 할 것. 확장만 변경 시 manifest 버전 상향 + 3곳(소스/bin\Release/설치 위치) 동기화 + findstr 확인, 사용자는 chrome://extensions 새로고침 필요.
+
+### 🎬 확장 1.7.20 (2026-12-18, 앱 1.8.29 유지) — 페이지 위 플로팅 버튼 캡처 위임 + 자막 트랙 다운로드
+- **실제 문제 1**: javmit.com에서 확장 팝업 메뉴로는 다운로드가 되는데 페이지 영상 위 플로팅 버튼이 동작하지 않음. 사이트가 플레이어에 캡처 단계 클릭 핸들러(팝언더 광고)를 걸어 두는 등, 버튼의 일반 `onclick`까지 클릭이 도달하지 못하는 환경이 있음.
+- **방지 원칙 1**: 우리 UI(플로팅 버튼/드롭다운 닫기/다운로드 버튼/카드) 클릭은 `window` 캡처 단계 위임으로 가장 먼저 처리하고 `stopImmediatePropagation`으로 사이트 핸들러(팝언더 포함)에 넘기지 말 것. 스트림 객체는 요소의 `__easydlStream` 등에 보관해 위임 핸들러가 사용.
+- **실제 문제 2**: javmit은 `<track kind="subtitles" srclang="ko" src="https://s5.javmit.com/<품번>/subs/ko.vtt">` 등 13개 언어 자막을 제공하는데 받을 방법이 없었음 (ko.vtt 실측 200, 28KB, Referer 없이도 됨).
+- **방지 원칙 2**: `video track[kind=subtitles/captions]`를 스캔해 자막 항목으로 보고할 것 (한국어/페이지 언어 우선 정렬). 자막은 앱 일반 다운로드 경로(`downloadUrl`, 페이지 Referer 포함)로 보내 영상과 같은 기본 이름 + `.ko.vtt`로 저장되게 할 것. 팝업 메뉴도 동일 처리.
+
+### 🎬 확장 1.7.21 (2026-12-18, 앱 1.8.29 유지) — 플로팅 메뉴 미표시 진단 로깅 + 렌더 폴백
+- **실제 문제**: javmit.com에서 플로팅 버튼을 눌러도 화질 메뉴가 안 뜸 (1.7.20 캡처 위임 후에도). 클릭 도달/메뉴 렌더/가시성 중 어디서 끊기는지 화면만으로 확정 불가.
+- **방지 원칙**: UI 클릭·`openDropdown`·`getVideos` 콜백·메뉴 렌더 직후와 600ms 뒤의 rect/display/visibility/opacity/z-index/isConnected를 앱 디버그 로그(`bridgeLog`, 영구 로깅)에 남길 것. `getVideos` 콜백이 800ms 안에 안 오면 로컬 목록으로라도 메뉴를 렌더하고, enrich 단계 예외가 메뉴 표시를 막지 않게 감쌀 것. 메뉴/버튼 CSS에 visibility/opacity/pointer-events `!important`, 메뉴 top/left도 `!important`로 지정.
+
+### 🎬 확장 1.7.22 (2026-12-18, 앱 1.8.29 유지) — javmit 사이트 CSS가 메뉴를 숨기던 문제 확정 수정
+- **실제 원인 (1.7.21 진단 로그로 확정)**: 클릭 도달·메뉴 렌더·목록 17개까지 정상인데 메뉴 computed `display=none`, rect 0x0. javmit 커스텀 CSS `.single [class*="quality"]{display:none!important}`가 우리 메뉴 클래스 `easydl-quality-menu`(quality 포함)에 걸렸고, 명시도(0,2,0)가 우리 규칙(0,1,0)보다 높아 이김.
+- **방지 원칙**: 우리 UI 클래스명에 사이트가 숨길 법한 일반 단어(quality 등)를 넣지 말 것 (`easydl-stream-menu`로 변경). 메뉴 display는 인라인 `!important`로도 지정해 사이트 스타일시트 `!important`를 이길 것.
+
+### 🔄 v1.8.32 (2026-12-18) — HLS 타임아웃 후 페이지에서 다시 받아도 이어받기 (중복 `(1)` 파일 방지)
+- **실제 문제**: HLS 다운로드가 타임아웃/일시정지된 뒤 같은 페이지에서 다시 받으면 기존 작업이 이어지지 않고 `파일 (1).mp4` 새 작업으로 처음부터 시작함 (실측 tasks.dat: MEYD-332 hanerix 작업 Paused + vibuxer `(1)` 작업 Downloading, 같은 페이지 sextb.net/r7te0huq4·같은 제목). 원인 3가지: (1) `WM_EXT_VIDEO`가 `!isHls`일 때만 `FindResumableTask`를 호출해 HLS를 이어받기 대상에서 제외, (2) 경로 매칭이 `.egpart`만 보고 HLS 세그먼트 캐시 `.hls_parts`를 진행 상태로 인정하지 않음, (3) HLS 스트림 URL은 방문마다 호스트/토큰이 회전해 URL 일치 매칭이 성립하지 않음. `GenerateUniqueSavePath`도 `.hls_parts`를 몰라 `(1)`을 붙임.
+- **방지 원칙**: HLS도 이어받기 매칭 대상에 포함할 것. 매칭은 PikPak 식별자 → 정확/정규화(` (N)` 제거) 저장 경로 + 디스크 진행 상태(`.egpart` 또는 `.hls_parts`) → 정확 URL → 같은 페이지 URL + 같은 파일명(화질 접미사 포함) 순으로 할 것. 정규화 경로만으로 매칭할 때는 같은 페이지 URL을 요구해 동명 다른 영상을 이어받지 말 것. 재개 시 새 URL/Referer/쿠키와 함께 `isHls`·`playlistContent`·`playlistBaseUrl`도 갱신할 것. 세그먼트 캐시는 저장 경로 기준이라 기존 작업 경로를 유지하면 받은 세그먼트는 재사용됨.
+- **추가 (같은 v1.8.32)**: 웹페이지에서 다시 받는 것뿐 아니라 앱에서 재시작/이어받기를 눌러도 다운로드 주소를 새로 받아 진행할 것. sextb 스트림 URL은 호스트/토큰이 회전·만료되는데, 확장으로 만든 작업은 `m_url`이 죽은 스트림 URL이고 페이지 URL은 `m_pageUrl`에만 있어 기존 `SextbExtractor::IsSupported(m_url)` 검사가 재개 시 추출을 건너뛰었음. `WorkerLoop` 시작 시 `m_url`/`m_pageUrl`/`m_originalUrl` 중 sextb 페이지 URL로 매번 재추출해 `m_url`/`m_referer`를 교체하고 낡은 `playlistContent`/`playlistBaseUrl`을 비울 것. 재추출 실패 시 기존 스트림 URL이 있으면 그것으로 시도할 것(바로 Error 금지). `.hls_parts` 캐시가 있으면 파일명을 바꾸지 말 것(캐시가 savePath 기준이라 이름이 바뀌면 받은 세그먼트가 고아가 됨). av01/123av도 `m_pageUrl`을 추출 소스로 인정할 것.
+- **빌드/배포 (2026-12-18)**: MSBuild Release/x64 오류 0/경고 0, easydownload.exe 1,085,952 bytes v1.8.32.0 (확장 1.7.22 동봉). `dist\EasyDownload_v1.8.32_Setup.exe` 28,049,451 bytes + `Setup.zip` 27,794,576 bytes. deploy_programs.ps1로 ai-open.kr/programs 업로드 완료 (구 1.8.31 서버 파일 삭제, 라이브 200·크기 일치, versions.json easydownload 1.8.32). 설치와 재시작 이어받기 실기 확인은 사용자 몫.
+
+### 🎬 v1.8.33 (2026-12-18) — sextb/HGLink 추출 시 플레이어 우선순위(hls4>hls3>hls2) 준수
+- **실제 문제**: sextb.net/r7te0huq4 (MEYD-332) 재추출은 성공하는데 master.m3u8가 매번 502라 다운로드 에러. 플레이어 스크립트(unpacked)의 `links`는 `hls4`(`/stream/<token>/.../master.m3u8`, 플레이어 호스트 상대경로) → `hls3`(master.txt) → `hls2`(cdn-centaurus master.m3u8) 순으로 시도하는데, 추출기는 스크립트에서 처음 나오는 https .m3u8인 hls2만 골랐고 그 CDN이 502였음. 실측: hls4는 hanerix/audinifer 모두 200(422B), hls3/hls2는 502.
+- **방지 원칙**: HGLink 계열 추출 시 unpacked 스크립트의 `links.hls4/hls3/hls2`를 플레이어와 같은 우선순위로 고르고, 상대경로 hls4는 플레이어 호스트 기준으로 절대 URL로 만들 것. 첫 https .m3u8 스캔은 폴백으로만 쓸 것.
+
+### 🪟 v1.8.34 (2026-12-18) — 재시작 시 다운로드 창 표시 + 세부사항 로그 버튼
+- **요청/문제**: 이어받기가 안 될 때 앱에서 재시작을 눌러도 다운로드 창이 안 떠서 진행 상황을 볼 수 없었고, 접속 시도/연결 중/다운로드 중/속도 같은 세부 로그를 볼 방법이 없었음. 실측: MEYD-332 재시작 시 주소 재추출·플레이리스트는 200인데 세그먼트(qooglecdn→tiktokcdn)가 대량 404로 누락 처리됨 (curl 단독으로는 대부분 200, 일부 세그먼트는 영구 404).
+- **구현/방지 원칙**: (1) 목록에서 시작/재시작 시 다운로드 진행 창을 바로 띄울 것. (2) 진행 창에 `세부사항` 버튼을 두고, 누르면 창이 확장되며 작업별 로그(접속 시도, 주소 재추출, 플레이리스트, 이어받기 캐시, 세그먼트 실패 HTTP 상태/시도 횟수, 3초 간격 진행·속도, 병합/누락 결과)를 실시간 표시할 것. 로그는 `DownloadTask::AddLog` 링버퍼(1000줄, 시각 포함)에 쌓고 HLS는 `HlsLogCallback`으로 전달할 것. (3) 세그먼트 404는 호스트별 일시 실패일 수 있어 3회 백오프 재시도 후에도 재시도 큐(2단계)에서 다시 시도할 것 (영구 누락으로 큐에서 제외 금지).
+
+### 🎞️ v1.8.35 (2026-12-18) — 없는 세그먼트는 다른 화질로 대체
+- **실제 문제**: MEYD-332는 599/722 세그먼트가 캐시에 있는데 나머지 123개가 1080p(f3)에서 전부 404라 이어받기가 끝나지 않음. 실측: 같은 인덱스 세그먼트가 720p(f2)에서는 200, 480p(f1)도 대부분 200 — 화질별로 세그먼트가 유실된 CDN(qooglecdn→tiktokcdn) 문제.
+- **방지 원칙**: 마스터 플레이리스트의 다른 화질 variant를 버리지 말고, 세그먼트가 404로 확정되면 같은 인덱스를 다음 화질(720p→480p)에서 받아 채울 것. 대체 화질 플레이리스트는 첫 누락 시점에 한 번만 lazy 로드하고, 세그먼트 수가 같을 때만 쓸 것. 세부 로그에 대체 사실을 남길 것.
+
+### ⛔ v1.8.36 (2026-12-18) — 화질 대체(v1.8.35) 철회
+- **사용자 지적**: 최고 화질 세그먼트가 없으면 못 받는 게 맞고, 낮은 화질로 받는 건 사용자가 알아서 정할 일. 다른 화질 세그먼트를 섞어 채우는 자동 대체는 하지 말 것 (파일도 깨짐). v1.8.35의 대체 로직 전부 제거, 없는 세그먼트는 세부 로그에 남기고 실패로 끝낼 것.
+
+### ✅ v1.8.37 (2026-12-18) — 완료 작업 0% 표시 + 재시작 시 재다운로드 방지
+- **실제 문제**: 완료된 ABF-043(파일 1,477,781,818B 존재)이 진행률 0%로 보여 사용자가 재시작했더니, 병합 후 삭제된 세그먼트 캐시 때문에 처음부터 다시 받기 시작함. tasks.dat에 바이트 수가 저장되지 않아 완료 작업이 0%로 로드되는 게 원인.
+- **방지 원칙**: 완료 작업은 로드 시 디스크 파일 크기로 총량/받은량을 채워 100%로 표시할 것. 완료 상태 + 파일 존재 시 시작/재시작을 눌러도 다시 받지 말고 로그만 남길 것 (완성 파일 덮어쓰기 금지).
+
+### 🔀 v1.8.38 (2026-12-18) — 이어받기/다시 받기 선택
+- **요청**: 이어받을 수 있으면 이어받을지 다시 받을지 선택할 수 있게 할 것.
+- **구현/방지 원칙**: 목록에서 시작/재시작 시 부분 데이터(HLS 세그먼트 캐시/.egpart/받은 바이트)가 있으면 선택 창(이어받기/처음부터 다시 받기/취소)을 띄울 것. 완료 파일이 있는 경우도 같은 창에서 다시 받기를 고를 수 있게 할 것 (이어받기=완료 파일 유지). 처음부터 다시 받기는 캐시·.egpart를 지우고 시작할 것.
+
+### 📊 v1.8.39 (2026-12-18) — 분할 화면별 다운로드 여부·속도 표시
+- **요청**: 각 분할 화면에 현재 다운받고 있는지 여부와 속도 표시.
+- **구현/방지 원칙**: SegmentBar가 청크별 downloadedBytes 변화량으로 속도를 샘플링(0.5초 간격, EMA)해 각 칸에 번호와 함께 속도(MB/s·KB/s)를 표시하고, 2초 이상 변화 없으면 '대기', 완료면 '완료'로 표시할 것.
+
+### 📉 v1.8.40 (2026-12-18) — 전송 실패 시 속도·남은 시간 멈춤 수정
+- **실제 문제**: 세그먼트가 계속 실패하면 진행 콜백이 안 와서 전송속도와 남은 시간이 마지막 값에 고정돼 변하지 않음.
+- **방지 원칙**: 속도는 마지막 바이트 증가 시점 기준으로 조회 시점에 감쇠시킬 것 (1.2초부터 줄어 3초면 0). 남은 시간도 감쇠된 속도로 계산해, 멈추면 속도 0·남은 시간 계산 불가로 표시될 것.
+
+### 🧊 v1.8.41 (2026-12-18) — 세그먼트 CDN 버스트 스로틀링 쿨다운
+- **실제 문제**: 598/722(82.8%)에서 멈춤. 남은 세그먼트는 간격 두고 단독 요청하면 200인데, 8개 워커가 몰아치면 전부 403/404로 스로틀링됨 (curl 실측). 재시도도 몰아쳐서 스로틀링이 풀리지 않음.
+- **방지 원칙**: 세그먼트 403/404/410/429 실패 시 전체 워커가 3초 쿨다운을 공유해 멈췄다 재개할 것. 개별 백오프만으로는 버스트가 유지되므로 전역 쿨다운이 필요함.
+
+### 🎚️ v1.8.42 (2026-12-18) — 동시 다운로드 개수 자동 조절
+- **요청**: 속도가 오르면 동시 다운로드 개수를 늘리고, 오르지 않으면 줄일 것.
+- **구현/방지 원칙**: HLS 워커는 최대 8개 중 활성 한도(시작 4)만 실제로 받고 나머지는 대기. 2초마다 총속도를 재서 속도 상승 시 한도 +1, 하락 시 -1, 세그먼트 실패 시 절반으로 축소, 안정 시 주기적으로 +1 탐색. 세그먼트는 남은 양이 가장 많은 구간에서 가져와 한도가 실제로 동시 연결 수를 제어하게 할 것. 조정 내역은 세부 로그에 남길 것.
+
+### 🎚️ v1.8.43 (2026-12-18) — 동시 다운로드 A/B 측정 방식
+- **사용자 정정**: 핵심은 동시 개수를 늘렸을 때 속도가 실제로 느는지 여부. 속도 증가가 없으면 늘릴 필요가 없음.
+- **구현/방지 원칙**: 현재 개수에서 4초간 속도를 재고(기준), 1개 늘려 다시 4초 재서(시험) 10% 넘게 올랐을 때만 유지할 것. 안 오르면 되돌리고 그 개수를 상한으로 기억해 30초간 재탐색하지 말 것. 실패가 나면 절반으로 줄일 것. 단순히 속도 추세만 보고 늘리지 말 것.
+
+### 🎞️ v1.8.44 (2026-12-18) — 재시작 시 사용자가 고른 화질 유지
+- **실제 문제**: 720p(index-f2) 작업을 재시작하면 주소 재추출이 master를 가져오고 HLS가 최고 화질(1080p, index-f3)을 골라, 720p 작업이 실제로는 1080p 세그먼트를 받아 404에 막혔음. 용량이 같아 보인 이유도 이것.
+- **방지 원칙**: 재추출 전에 기존 URL의 `index-fN` 변형을 기억하고, master에서 같은 변형을 선택할 것. 사용자가 고른 화질을 재시작이 임의로 올리지 말 것.
+
+### 🎬 v1.8.45 / 확장 1.7.23 (2026-12-18) — javhd.today 지원
+- **구조**: 시청 페이지 `data-embeds`에 base64 JSON으로 `streamNN.javhdz.today/embed_serverNN.php?p=TOKEN` 목록이 숨겨져 있고, 플레이어 페이지의 `var TOKEN`으로 `embed_serverNN.php?json=1&next=0&p=TOKEN`을 호출하면 `{"playlist":"/embed_serverNN.php?pl=HASH"}`를 주며, 그 URL이 HLS 매니페스트(세그먼트는 tiktokcdn .image 위장)를 서빙함. 재생 전에는 cross-origin iframe이라 확장 네트워크 감지가 못 봄.
+- **구현/방지 원칙**: 확장은 `data-embeds`를 디코딩해 첫 embed_server URL을 재생 전에 보고하고, 앱 추출기(SextbExtractor에 통합)가 페이지/embed URL에서 플레이리스트까지 해결할 것. 재시작 시 페이지 URL에서 재추출되는 기존 경로를 그대로 탈 것. 매니페스트 URL에 .m3u8이 없는 사이트는 `embed_server...pl=` 패턴으로 감지할 것.
+
+### 🎬 v1.8.46 (2026-12-18) — javhd 플레이리스트 URL 오인 수정
+- **실제 문제**: 재생 중 감지된 `embed_server13.php?pl=HASH`(플레이리스트 자체)가 embed 플레이어 페이지로 오인돼 재추출이 실패하고 작업이 에러로 끝남. 로그에 "sextb 페이지"라고 찍힌 것도 같은 경로를 공유해서임.
+- **방지 원칙**: `embed_server...?p=`만 플레이어 페이지로 보고, `pl=`은 HLS 플레이리스트로 직접 받을 것. 재추출 소스는 페이지 URL(javhd 시청 페이지)을 우선해 만료된 플레이리스트를 새로 받을 것. 로그 문구는 사이트명을 단정하지 말 것.
+
+### 🎬 v1.8.47 (2026-12-18) — 부분 병합 금지 + pl= 쿼리 전파 금지
+- **실제 문제**: 세그먼트가 누락돼도 90% 이상이면 병합해 완료로 표시해 용량이 모자란 파일이 나왔고, javhd 플레이리스트 ID(`pl=HASH`)가 모든 세그먼트 URL에 붙어 나갔음.
+- **방지 원칙**: 누락 세그먼트가 있으면 병합하지 말고 실패로 끝내 캐시를 유지할 것. 플레이리스트 쿼리는 인증 토큰일 때만 세그먼트에 전파하고 `pl=` 같은 식별자는 전파하지 말 것.
+
+### 🚫 절대 금지 — 불완전한 파일을 완료로 표시하지 말 것 (2026-12-18 사용자 직접 지시: "그런 개짓거리 다시는 하지 않도록 기록해")
+- **사건**: 세그먼트가 누락돼도 90% 이상이면 병합해 완료로 표시하는 로직(`allowPartial404Merge`)을 Muse가 임의로 넣었고, 용량이 모자란 235MB 파일이 완료로 나와 사용자가 발견함. 넣은 날짜 기록조차 남기지 않았음.
+- **원칙**: 다운로드가 불완전하면 불완전하다고 표시할 것. 누락 세그먼트가 있으면 병합/완료 처리 금지, 실패로 끝내고 캐시를 유지해 이어받을 수 있게 할 것. "대부분 받았으니 합쳐서 주자" 같은 임의의 타협 로직을 사용자 승인 없이 넣지 말 것. 화질 대체 금지와 같은 부류 — 없는 건 없는 것으로 두고, 어떻게 할지는 사용자가 정함.
+
+### 🎬 v1.8.48 / 확장 1.7.24 (2026-12-18) — javhd 서버 선택
+- **구조**: 시청 페이지 서버 버튼(Tubormax=vsembed 19분 파트, Mangocloud=vidara 61분 1080p, Myserver/BpServer=streamhg, STserver=streamtape mp4 한 파일, Limecloud=voe)마다 `data-embeds`가 따로 있음. 기본값 Tubormax는 조각 유실이 있었음.
+- **구현/방지 원칙**: 확장은 모든 서버를 이름과 함께 보고해 사용자가 고르게 할 것. 앱 추출기는 json의 `playlist`/`src`/`media`를 모두 처리하고, 재시작 시 페이지 URL이 아니라 사용자가 고른 embed URL(m_originalUrl)에서 재추출해 서버 선택을 유지할 것. streamtape mp4는 HLS가 아닌 일반 파일로 받을 것.

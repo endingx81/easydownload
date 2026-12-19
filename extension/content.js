@@ -27,7 +27,16 @@
     function notifyMedia(el) {
       if (!el) return;
       const isAudio = el.tagName === "AUDIO";
-      const src = el.currentSrc || el.src;
+      let src = el.currentSrc || el.src;
+      // Players that lazy-load via hls.js (e.g. javmit.com rawx-player) keep
+      // the real manifest only in data-default-src/data-src until Play is
+      // pressed; currentSrc is empty or a blob: URL before that.
+      if (!src || !src.startsWith("http")) {
+        src = el.getAttribute("data-default-src") || el.getAttribute("data-src") || "";
+        if (src && !src.startsWith("http")) {
+          try { src = new URL(src, location.href).href; } catch (e) { src = ""; }
+        }
+      }
       if (src && src.startsWith("http")) {
         let dur = (el.duration && !isNaN(el.duration) && isFinite(el.duration) && el.duration > 0) ? el.duration : 0;
         let res = (!isAudio && el.videoWidth && el.videoHeight) ? `${el.videoWidth}x${el.videoHeight}` : "";
@@ -67,8 +76,247 @@
     document.querySelectorAll("video, audio").forEach(notifyMedia);
     const subObserver = new MutationObserver(() => {
       document.querySelectorAll("video, audio").forEach(notifyMedia);
+      checkHlsJsVideo();
+      checkPerfHls();
     });
     subObserver.observe(document.body || document.documentElement, { childList: true, subtree: true });
+
+    // javideo.net (play.javideo.net embed): the <video> lives inside the
+    // <hlsjs-video> custom element's shadow DOM, so querySelector("video")
+    // never finds it and its currentSrc is a blob: URL (hls.js + MSE).
+    // The player keeps the real HLS manifest URL on the element's `source`
+    // property ({src, type}). Read it directly and report it.
+    let lastHlsJsSrc = "";
+    // Fetch a manifest from inside the embed page (same-origin). Only a
+    // fetch from here can read it; the background worker, yt-dlp, curl
+    // and WinHTTP all get 403 (cross-site / non-browser TLS).
+    // The manifest is a MASTER playlist whose variant URLs are relative
+    // (e.g. "1080p/video.sb") to the EDGE URL (the redirect target of
+    // /v/{token}), not to /v/{token} itself. So follow the best variant
+    // (highest BANDWIDTH) and return the MEDIA playlist text + its final
+    // URL, which the app must use as the base for segment URLs.
+    // Returns { text: "", baseUrl: url } on failure.
+    async function fetchMediaPlaylist(url) {
+      let curUrl = url;
+      let bestRes = "";
+      let bestBw = -1;
+      for (let hop = 0; hop < 2; hop++) {
+        try {
+          const r = await fetch(curUrl, { credentials: "same-origin" });
+          if (!r.ok) return { text: "", baseUrl: url, resolution: "", duration: 0, bandwidth: 0 };
+          const text = await r.text();
+          if (!text.includes("#EXTM3U")) return { text: "", baseUrl: url, resolution: "", duration: 0, bandwidth: 0 };
+          const finalUrl = r.url || curUrl;
+          if (!text.includes("#EXT-X-STREAM-INF")) {
+            let totalDur = 0;
+            for (const raw of text.split("\n")) {
+              const ln = raw.trim();
+              if (ln.indexOf("#EXTINF:") === 0) {
+                const d = parseFloat(ln.substring(8));
+                if (!isNaN(d)) totalDur += d;
+              }
+            }
+            return { text: text, baseUrl: finalUrl, resolution: bestRes, duration: totalDur, bandwidth: Math.max(0, bestBw) };
+          }
+          // master: pick the variant with the highest BANDWIDTH
+          const lines = text.split("\n");
+          let bestUrl = "";
+          bestBw = -1;
+          for (let i = 0; i < lines.length; i++) {
+            const line = lines[i].trim();
+            if (line.indexOf("#EXT-X-STREAM-INF:") === 0) {
+              const bwMatch = line.match(/BANDWIDTH=(\d+)/i);
+              const bw = bwMatch ? parseInt(bwMatch[1], 10) : 0;
+              const resMatch = line.match(/RESOLUTION=(\d+x\d+)/i);
+              const res = resMatch ? resMatch[1] : "";
+              let vUrl = "";
+              for (let j = i + 1; j < lines.length; j++) {
+                const nx = lines[j].trim();
+                if (nx && nx.charAt(0) !== "#") { vUrl = nx; break; }
+              }
+              if (vUrl) {
+                try { vUrl = new URL(vUrl, finalUrl).href; } catch (e) { vUrl = ""; }
+                if (vUrl && bw >= bestBw) { bestBw = bw; bestUrl = vUrl; bestRes = res; }
+              }
+            }
+          }
+          if (!bestUrl) return { text: "", baseUrl: url, resolution: "", duration: 0, bandwidth: 0 };
+          curUrl = bestUrl;
+        } catch (e) {
+          return { text: "", baseUrl: url, resolution: "", duration: 0, bandwidth: 0 };
+        }
+      }
+      return { text: "", baseUrl: url, resolution: "", duration: 0, bandwidth: 0 };
+    }
+    function buildHlsStreamObj(src, mp) {
+      const pc = mp ? mp.text : "";
+      const pBase = mp ? mp.baseUrl : src;
+      const res = mp && mp.resolution ? mp.resolution : "";
+      const dur = mp && mp.duration ? mp.duration : 0;
+      const bw = mp && mp.bandwidth ? mp.bandwidth : 0;
+      let qLabel = "HLS 고화질";
+      if (res && res.includes("x")) {
+        qLabel = res.split("x")[1] + "p";
+      }
+      let sizeStr = "";
+      if (bw > 0 && dur > 0) {
+        const bytes = Math.round((bw * dur) / 8);
+        if (bytes >= 1024 * 1024 * 1024) sizeStr = "~" + (bytes / (1024 * 1024 * 1024)).toFixed(1) + " GB";
+        else if (bytes >= 1024 * 1024) sizeStr = "~" + (bytes / (1024 * 1024)).toFixed(1) + " MB";
+      }
+      return {
+        url: src,
+        title: "",
+        type: res ? `HLS (${res})` : "HLS",
+        quality: qLabel,
+        duration: dur,
+        durationStr: formatDuration(dur),
+        resolution: res,
+        size: sizeStr,
+        isAudioOnly: false,
+        audioFormat: "mp3",
+        detectedAt: new Date().toLocaleTimeString(),
+        playlistContent: pc,
+        playlistBaseUrl: pBase
+      };
+    }
+    async function checkHlsJsVideo() {
+      for (const host of document.querySelectorAll("hlsjs-video")) {
+        let src = "";
+        try {
+          const s = host.source;
+          if (s) src = (typeof s === "string") ? s : (s.src || "");
+        } catch (e) {}
+        // source.src is a RELATIVE URL ('/v/{token}') - resolve to absolute
+        if (src && !src.startsWith("http")) {
+          try { src = new URL(src, location.href).href; } catch (e) { src = ""; }
+        }
+        if (src && src.startsWith("http") && src !== lastHlsJsSrc) {
+          lastHlsJsSrc = src;
+          let mp = null;
+          if (src.includes("play.javideo.net/v/")) {
+            mp = await fetchMediaPlaylist(src);
+          }
+          chrome.runtime.sendMessage({
+            action: "videoDetected",
+            stream: buildHlsStreamObj(src, mp)
+          }).catch(() => {});
+        }
+      }
+    }
+    // javideo.net: find the HLS manifest URL from the page's own network
+    // log (Performance API). Works even when the <video> is inside a
+    // shadow DOM and the player keeps the URL in a private field that
+    // an isolated-world content script cannot read (host.source throws).
+    let lastPerfSrc = "";
+    async function checkPerfHls() {
+      let entries = [];
+      try { entries = performance.getEntriesByType("resource") || []; } catch (e) { return; }
+      for (const ent of entries) {
+        const u = ent.name || "";
+        if (!u || u === lastPerfSrc) continue;
+        // javideo HLS manifest: extension-less /v/{token} on play.javideo.net
+        if (u.indexOf("play.javideo.net/v/") !== -1) {
+          lastPerfSrc = u;
+          const mp = await fetchMediaPlaylist(u);
+          chrome.runtime.sendMessage({
+            action: "videoDetected",
+            stream: buildHlsStreamObj(u, mp)
+          }).catch(() => {});
+          break;
+        }
+      }
+    }
+    checkHlsJsVideo();
+    checkPerfHls();
+    setInterval(() => { checkHlsJsVideo(); checkPerfHls(); }, 1000);
+
+    // Fetch HLS segments inside the embed iframe (same context as hls.js) and
+    // relay them via background.js to http://127.0.0.1:18989/hls-segment so Chrome's
+    // Mixed Content / Private Network Access rules never block the transfer.
+    function arrayBufferToBase64(buf) {
+      const bytes = new Uint8Array(buf);
+      let binary = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+      }
+      return btoa(binary);
+    }
+    let activeBridgeVideoUrl = "";
+    function logBridge(msg) {
+      chrome.runtime.sendMessage({ action: "bridgeLog", msg: String(msg) }).catch(() => {});
+    }
+    async function fetchSegmentsInIframe(videoUrl, playlistContent, playlistBaseUrl) {
+      if (location.hostname !== "play.javideo.net") return;
+      if (activeBridgeVideoUrl === videoUrl) return;
+      activeBridgeVideoUrl = videoUrl;
+      try {
+        const lines = (playlistContent || "").split("\n");
+        const segUrls = [];
+        for (const raw of lines) {
+          const line = raw.trim();
+          if (!line || line.charAt(0) === "#") continue;
+          try { segUrls.push(new URL(line, playlistBaseUrl || videoUrl).href); } catch (e) {}
+        }
+        logBridge(`iframe fetchSegments start total=${segUrls.length} base=${playlistBaseUrl}`);
+        if (!segUrls.length) return;
+        const CONCURRENCY = 4;
+        let next = 0;
+        let loggedFirstErr = false;
+        async function worker() {
+          while (next < segUrls.length) {
+            const idx = next++;
+            const segUrl = segUrls[idx];
+            for (let attempt = 0; attempt < 3; attempt++) {
+              try {
+                // Cross-origin CDNs returning Access-Control-Allow-Origin: * reject
+                // credentials: "include" per Fetch/CORS spec; match hls.js ("same-origin").
+                let r = await fetch(segUrl, { credentials: "same-origin" });
+                if (r.status === 401 || r.status === 403) {
+                  r = await fetch(segUrl, { credentials: "include" });
+                }
+                if (!r.ok) {
+                  if (!loggedFirstErr) {
+                    loggedFirstErr = true;
+                    logBridge(`iframe seg ${idx} HTTP ${r.status} url=${segUrl}`);
+                  }
+                  continue;
+                }
+                const buf = await r.arrayBuffer();
+                const b64 = arrayBufferToBase64(buf);
+                const res = await chrome.runtime.sendMessage({
+                  action: "relayHlsSegment",
+                  videoUrl: videoUrl,
+                  idx: idx,
+                  b64: b64
+                });
+                if (res && res.ok) break;
+                if (!loggedFirstErr) {
+                  loggedFirstErr = true;
+                  logBridge(`iframe seg ${idx} relay failed: ${res ? res.error : "no-resp"}`);
+                }
+              } catch (e) {
+                if (!loggedFirstErr) {
+                  loggedFirstErr = true;
+                  logBridge(`iframe seg ${idx} fetch err: ${String(e)}`);
+                }
+              }
+            }
+          }
+        }
+        await Promise.all(Array.from({ length: Math.min(CONCURRENCY, segUrls.length) }, () => worker()));
+      } finally {
+        if (activeBridgeVideoUrl === videoUrl) activeBridgeVideoUrl = "";
+      }
+    }
+    if (location.hostname === "play.javideo.net") {
+      chrome.runtime.onMessage.addListener((msg) => {
+        if (msg && msg.action === "fetchSegments" && msg.videoUrl) {
+          fetchSegmentsInIframe(msg.videoUrl, msg.playlistContent || "", msg.playlistBaseUrl || "");
+        }
+      });
+    }
 
     // Stop execution in subframes - NO DOM BUTTONS CREATED INSIDE IFRAMES!
     return;
@@ -267,6 +515,11 @@
     return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
   }
 
+  // Permanent diagnostic logging to the app debug log (via background).
+  function logUi(msg) {
+    try { chrome.runtime.sendMessage({ action: "bridgeLog", msg: "ui " + msg }).catch(() => {}); } catch (e) {}
+  }
+
   // Sanitize YouTube video URLs by removing playlist & tracking noise (&list=, &start_radio=, etc.)
   function cleanYouTubeUrl(url) {
     if (!url) return url;
@@ -332,6 +585,9 @@
       .easydl-video-btn {
         position: fixed !important;
         z-index: 2147483647 !important;
+        visibility: visible !important;
+        opacity: 1 !important;
+        pointer-events: auto !important;
         width: 30px !important;
         height: 30px !important;
         border-radius: 7px !important;
@@ -345,9 +601,10 @@
         user-select: none !important;
         box-sizing: border-box !important;
         background: linear-gradient(145deg, #374151 0%, #1f2937 35%, #111827 75%, #0a0e17 100%) !important;
-        border: 1px solid rgba(156, 163, 175, 0.45) !important;
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.65),
-                    inset 0 1px 1px rgba(255, 255, 255, 0.4),
+        border: 1px solid rgba(56, 189, 248, 0.72) !important;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.8),
+                    0 0 8px rgba(56, 189, 248, 0.3),
+                    inset 0 1px 1px rgba(255, 255, 255, 0.45),
                     inset 0 -2px 3px rgba(0, 0, 0, 0.75) !important;
         color: #38bdf8 !important;
         transition: transform 0.15s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.15s, background 0.2s, border-color 0.2s, color 0.15s !important;
@@ -400,9 +657,12 @@
       }
 
       /* Dropdown Menu */
-      .easydl-quality-menu {
+      .easydl-stream-menu {
         position: fixed !important;
         z-index: 2147483647 !important;
+        visibility: visible !important;
+        opacity: 1 !important;
+        pointer-events: auto !important;
         width: 380px !important;
         max-width: calc(100vw - 20px) !important;
         background: #0f172a !important;
@@ -573,12 +833,23 @@
   // Add detected stream to cache
   function addStream(stream) {
     if (!stream || !stream.url) return;
+    const dedupKey = stream.dedupKey || "";
+    if (lastPikPakFileId && dedupKey.startsWith("pikpak:") && !dedupKey.startsWith(`pikpak:${lastPikPakFileId}:`)) {
+      return;
+    }
     if (stream.duration && !stream.durationStr) {
       stream.durationStr = formatDuration(stream.duration);
     }
-    const idx = detectedStreams.findIndex(s => s.url === stream.url);
+    const idx = detectedStreams.findIndex(s => s.url === stream.url || (dedupKey && s.dedupKey === dedupKey));
     if (idx !== -1) {
-      // Update metadata if richer
+      // Update metadata if richer (including authoritative modal title)
+      if (stream.preferTitle && stream.title) {
+        detectedStreams[idx].title = stream.title;
+        detectedStreams[idx].preferTitle = true;
+      } else if (stream.title && !detectedStreams[idx].preferTitle &&
+                 (!detectedStreams[idx].title || /^(recently saved|pikpak|shared by\b|웹 비디오|웹 동영상|동영상 스트림)/i.test(detectedStreams[idx].title))) {
+        detectedStreams[idx].title = stream.title;
+      }
       if (stream.size && !detectedStreams[idx].size) detectedStreams[idx].size = stream.size;
       if (stream.duration && !detectedStreams[idx].duration) {
         detectedStreams[idx].duration = stream.duration;
@@ -591,6 +862,196 @@
     }
     detectedStreams.push(stream);
     updateAllButtonsUI();
+  }
+
+  function getUiHostRoot() {
+    return document.fullscreenElement || document.webkitFullscreenElement || document.body || document.documentElement;
+  }
+
+  function collectMediaElements(root = document, out = []) {
+    if (!root || !root.querySelectorAll) return out;
+    root.querySelectorAll("video, audio").forEach(el => out.push(el));
+    root.querySelectorAll("*").forEach(el => {
+      if (el.shadowRoot) collectMediaElements(el.shadowRoot, out);
+    });
+    return out;
+  }
+
+  function formatStreamBytes(bytes) {
+    if (!bytes || bytes <= 0) return "";
+    if (bytes >= 1024 * 1024 * 1024) return (bytes / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+    if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+    if (bytes >= 1024) return (bytes / 1024).toFixed(1) + " KB";
+    return bytes + " B";
+  }
+
+  const reportedTopMediaUrls = new Map();
+  let lastPikPakFileId = "";
+
+  function getPikPakModalInfo() {
+    const playerEl = document.querySelector('blockquote[class*="player-container-"]');
+    let fileId = "";
+    if (playerEl) {
+      const m = (playerEl.className || "").match(/player-container-([A-Za-z0-9_-]+)/);
+      if (m) fileId = m[1];
+    }
+    let modalTitle = "";
+    const exactTitleEl = document.querySelector(".file-manager-container > .header > .title, .file-manager-container .header span.title");
+    if (exactTitleEl && exactTitleEl.textContent) {
+      const t = exactTitleEl.textContent.trim();
+      if (t) modalTitle = t;
+    }
+    if (!modalTitle) {
+      const altTitleEl = document.querySelector(".file-manager-container .header .name, .file-manager-container .header [class*='title']");
+      if (altTitleEl && altTitleEl.textContent) {
+        const t = altTitleEl.textContent.trim();
+        if (t && !/저장|로그인|바로 시청/i.test(t)) modalTitle = t;
+      }
+    }
+    return { fileId, modalTitle };
+  }
+
+  function isGenericPikPakTitle(t) {
+    if (!t) return true;
+    const s = t.trim();
+    return /^(recently saved|pikpak|shared by\b|최근 저장|내 파일|my files)/i.test(s);
+  }
+
+  function notifyTopMedia(el) {
+    if (!el) return;
+    const isAudio = el.tagName === "AUDIO";
+    let src = el.currentSrc || el.src || "";
+    // hls.js lazy players (e.g. javmit.com rawx-player): no src at all until
+    // Play (and its ad) runs; the manifest URL sits in data-default-src.
+    if (!/^https?:\/\//i.test(src)) {
+      src = el.getAttribute("data-default-src") || el.getAttribute("data-src") || "";
+      if (src && !/^https?:\/\//i.test(src)) {
+        try { src = new URL(src, location.href).href; } catch (e) { src = ""; }
+      }
+    }
+    if (!src || !/^https?:\/\//i.test(src)) return;
+
+    const dur = (el.duration && !isNaN(el.duration) && isFinite(el.duration) && el.duration > 0) ? el.duration : 0;
+    const res = (!isAudio && el.videoWidth && el.videoHeight) ? `${el.videoWidth}x${el.videoHeight}` : "";
+
+    let title = "";
+    let preferTitle = false;
+    let dedupKey = "";
+    let quality = isAudio ? `${(src.includes(".m4a") || src.includes(".aac")) ? "M4A" : "MP3"} 오디오` : "원본 화질";
+    let size = "";
+
+    if (location.hostname.includes("mypikpak.com")) {
+      const pp = getPikPakModalInfo();
+      if (pp.modalTitle) {
+        title = pp.modalTitle;
+        preferTitle = true;
+      }
+      try {
+        const u = new URL(src);
+        const fid = u.searchParams.get("fileid") || pp.fileId;
+        const cat = (u.searchParams.get("category") || "").toLowerCase();
+        const fBytes = parseInt(u.searchParams.get("f") || "0", 10);
+        if (fid) dedupKey = `pikpak:${fid}:${cat || "original"}`;
+        if (cat === "original") quality = "원본 MP4";
+        else if (cat) quality = "고화질 MP4";
+        if (fBytes > 0) size = formatStreamBytes(fBytes);
+      } catch (e) {}
+    }
+
+    const sig = `${src}|${Math.round(dur)}|${res}|${title}`;
+    if (reportedTopMediaUrls.get(src) === sig) return;
+    reportedTopMediaUrls.set(src, sig);
+
+    let audioFmt = "mp3";
+    if (src.includes(".m4a") || src.includes(".aac")) audioFmt = "m4a";
+    else if (src.includes(".flac")) audioFmt = "flac";
+    else if (src.includes(".wav")) audioFmt = "wav";
+    else if (src.includes(".ogg") || src.includes(".opus")) audioFmt = "ogg";
+
+    const streamObj = {
+      url: src,
+      dedupKey: dedupKey,
+      title: title,
+      preferTitle: preferTitle,
+      referer: location.href,
+      type: isAudio ? `${audioFmt.toUpperCase()} Audio` : (src.includes(".m3u8") ? "HLS" : "MP4 Video"),
+      quality: quality,
+      duration: dur,
+      durationStr: formatDuration(dur),
+      resolution: res,
+      size: size,
+      isAudioOnly: isAudio,
+      audioFormat: audioFmt,
+      detectedAt: new Date().toLocaleTimeString()
+    };
+
+    addStream(streamObj);
+    chrome.runtime.sendMessage({ action: "videoDetected", stream: streamObj }).catch(() => {});
+  }
+
+  function scanPikPakResources() {
+    if (!location.hostname.includes("mypikpak.com")) return;
+    const pp = getPikPakModalInfo();
+    if (pp.fileId && pp.fileId !== lastPikPakFileId) {
+      lastPikPakFileId = pp.fileId;
+      for (let i = detectedStreams.length - 1; i >= 0; --i) {
+        const dk = detectedStreams[i].dedupKey || "";
+        if (dk.startsWith("pikpak:") && !dk.startsWith(`pikpak:${pp.fileId}:`)) {
+          detectedStreams.splice(i, 1);
+        }
+      }
+      updateAllButtonsUI();
+    }
+
+    let entries = [];
+    try { entries = performance.getEntriesByType("resource") || []; } catch (e) { return; }
+    const activeVideo = document.querySelector("video");
+    const dur = (activeVideo && activeVideo.duration && !isNaN(activeVideo.duration) && isFinite(activeVideo.duration) && activeVideo.duration > 0) ? activeVideo.duration : 0;
+    const res = (activeVideo && activeVideo.videoWidth && activeVideo.videoHeight) ? `${activeVideo.videoWidth}x${activeVideo.videoHeight}` : "";
+
+    for (const ent of entries) {
+      const rawUrl = ent.name || "";
+      if (!rawUrl || (!rawUrl.includes("mypikpak.com/download") && !rawUrl.includes("mypikpak.com/ts_downloader"))) continue;
+
+      let targetUrl = rawUrl;
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.pathname.includes("/ts_downloader")) {
+          const inner = parsed.searchParams.get("url");
+          if (inner && /^https?:\/\//i.test(inner)) targetUrl = inner;
+        }
+        const u = new URL(targetUrl);
+        if (!/^dl-[^.]+\.mypikpak\.com$/i.test(u.hostname) || !u.pathname.startsWith("/download")) continue;
+        const fid = u.searchParams.get("fileid") || "";
+        if (pp.fileId && fid && fid !== pp.fileId) continue;
+
+        const cat = (u.searchParams.get("category") || "").toLowerCase();
+        const fBytes = parseInt(u.searchParams.get("f") || "0", 10);
+        const dedupKey = fid ? `pikpak:${fid}:${cat || "default"}` : "";
+        const sig = `${targetUrl}|${Math.round(dur)}|${res}|${pp.modalTitle || ""}`;
+        if (reportedTopMediaUrls.get(targetUrl) === sig) continue;
+        reportedTopMediaUrls.set(targetUrl, sig);
+
+        const streamObj = {
+          url: targetUrl,
+          dedupKey: dedupKey,
+          title: pp.modalTitle || "",
+          preferTitle: !!pp.modalTitle,
+          referer: location.href,
+          type: "MP4 Video",
+          quality: cat === "original" ? "원본 MP4" : "고화질 MP4",
+          duration: dur,
+          durationStr: formatDuration(dur),
+          resolution: res,
+          size: fBytes > 0 ? formatStreamBytes(fBytes) : "",
+          isAudioOnly: false,
+          audioFormat: "mp3",
+          detectedAt: new Date().toLocaleTimeString()
+        };
+        addStream(streamObj);
+        chrome.runtime.sendMessage({ action: "videoDetected", stream: streamObj }).catch(() => {});
+      } catch (e) {}
+    }
   }
 
   // Update button text and badge count
@@ -639,6 +1100,12 @@
 
     let pageTitle = document.title ? document.title.replace(/[\\/:*?"<>|]/g, "_").trim() : "웹_동영상";
     let streamTitle = (cardTitle || stream.title || pageTitle).trim();
+    if (location.hostname.includes("mypikpak.com")) {
+      const pp = getPikPakModalInfo();
+      if (pp.modalTitle && (isGenericPikPakTitle(streamTitle) || isGenericPikPakTitle(stream.title))) {
+        streamTitle = pp.modalTitle;
+      }
+    }
 
     // Separate quality suffix if present
     let qSuffix = "";
@@ -649,15 +1116,49 @@
     }
 
     // Strip site suffix, clean forbidden chars, and limit to 50 chars
-    streamTitle = streamTitle.replace(/\s*[-|_|–—|\|]\s*(SupJav|JavDB|MissAV|YouTube|FC2|Dailymotion|Vimeo|Twitch|Bilibili|XVIDEOS|Pornhub|SpankBang|AV01\.tv|AV01\.media|AV01)\s*$/i, "");
-    streamTitle = streamTitle.replace(/^(AV01\.tv|AV01\.media|AV01)\s*[-|_|–—|\|]\s*/i, "");
-    streamTitle = streamTitle.replace(/\.(html?|m3u8|mp4|ts|mkv|webm|mp3|m4a|aac|flac|wav|ogg|opus)$/i, "");
+    streamTitle = streamTitle.replace(/\s*[-|_|–—|\|]\s*(SupJav|JavDB|MissAV|123AV|YouTube|FC2|Dailymotion|Vimeo|Twitch|Bilibili|XVIDEOS|Pornhub|SpankBang|AV01\.tv|AV01\.media|AV01|PikPak(?:\s+Cloud)?)\s*$/i, "");
+    streamTitle = streamTitle.replace(/^(AV01\.tv|AV01\.media|AV01|123AV)\s*[-|_|–—|\|]\s*/i, "");
+    streamTitle = streamTitle.replace(/\.(html?|m3u8|mp4|ts|mkv|webm|mp3|m4a|aac|flac|wav|ogg|opus|vtt|srt|ass|ssa)$/i, "");
     streamTitle = streamTitle.replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").trim();
     if (streamTitle.length > 50) {
       streamTitle = streamTitle.substring(0, 50).trim();
     }
-    const ext = stream.isAudioOnly ? `.${stream.audioFormat || "mp3"}` : ".mp4";
+    const ext = stream.isSubtitleOnly
+      ? `${stream.subtitleLang ? "." + stream.subtitleLang : ""}${stream.subtitleExt || ".vtt"}`
+      : (stream.isAudioOnly ? `.${stream.audioFormat || "mp3"}` : ".mp4");
     streamTitle = `${streamTitle}${qSuffix}${ext}`;
+
+    if (stream.isSubtitleOnly) {
+      // Subtitles are plain files: hand them to the app's normal download
+      // path (with this page as Referer) so they land next to the video.
+      chrome.runtime.sendMessage({
+        action: "downloadUrl",
+        url: stream.url,
+        originalUrl: window.location.href,
+        filename: streamTitle,
+        referer: stream.referer || window.location.href
+      }, (res) => {
+        if (dlBtn) {
+          if (res && res.success) {
+            dlBtn.textContent = "전송 완료 ✓";
+            dlBtn.style.background = "#10b981";
+            dlBtn.style.borderColor = "#10b981";
+            setTimeout(() => { closeDropdown(); }, 800);
+          } else {
+            dlBtn.textContent = "실패";
+            dlBtn.style.background = "#ef4444";
+            dlBtn.style.borderColor = "#ef4444";
+            setTimeout(() => {
+              dlBtn.textContent = "다운로드";
+              dlBtn.disabled = false;
+              dlBtn.style.background = "";
+              dlBtn.style.borderColor = "";
+            }, 2000);
+          }
+        }
+      });
+      return;
+    }
 
     chrome.runtime.sendMessage({
       action: "downloadVideo",
@@ -763,16 +1264,48 @@
       }
     }
 
+    logUi(`openDropdown host=${location.hostname} streams=${detectedStreams.length}`);
     // Enrich existing detectedStreams with DOM video element info
-    enrichStreamsFromDOM();
+    try {
+      enrichStreamsFromDOM();
+      collectMediaElements().forEach(notifyTopMedia);
+      scanPikPakResources();
+      scanDeclaredStreams();
+      scanSubtitleTracks();
+    } catch (e) {
+      logUi("openDropdown enrich error: " + String(e && e.message || e));
+    }
 
-    // Query latest videos from background to make sure all 1080p/720p/480p variants are loaded
+    // Query latest videos from background to make sure all 1080p/720p/480p variants are loaded.
+    // Render anyway if the callback never comes back (dead service worker etc.).
+    let rendered = false;
+    const renderOnce = () => {
+      if (rendered) return;
+      rendered = true;
+      try { enrichStreamsFromDOM(); } catch (e) {}
+      renderDropdownMenu(buttonEl);
+    };
+    setTimeout(() => {
+      if (!rendered) logUi("openDropdown getVideos timeout, rendering local streams=" + detectedStreams.length);
+      renderOnce();
+    }, 800);
     chrome.runtime.sendMessage({ action: "getVideos" }, (res) => {
+      logUi(`openDropdown getVideos cb videos=${res && Array.isArray(res.videos) ? res.videos.length : "none"} err=${chrome.runtime.lastError ? chrome.runtime.lastError.message : ""}`);
       if (res && Array.isArray(res.videos)) {
         res.videos.forEach(s => addStream(s));
       }
-      enrichStreamsFromDOM();
-      renderDropdownMenu(buttonEl);
+      if (location.hostname.includes("mypikpak.com")) {
+        const pp = getPikPakModalInfo();
+        if (pp.modalTitle) {
+          detectedStreams.forEach(s => {
+            if (!s.preferTitle || isGenericPikPakTitle(s.title)) {
+              s.title = pp.modalTitle;
+              s.preferTitle = true;
+            }
+          });
+        }
+      }
+      renderOnce();
     });
   }
 
@@ -780,7 +1313,7 @@
     closeDropdown();
 
     const menu = document.createElement("div");
-    menu.className = "easydl-quality-menu";
+    menu.className = "easydl-stream-menu";
 
     // Header
     const header = document.createElement("div");
@@ -800,10 +1333,7 @@
     closeBtn.className = "easydl-menu-close";
     closeBtn.innerHTML = "&times;";
     closeBtn.title = "닫기";
-    closeBtn.onclick = (e) => {
-      e.stopPropagation();
-      closeDropdown();
-    };
+    // handled by window capture-phase delegation
     header.appendChild(closeBtn);
     menu.appendChild(header);
 
@@ -811,10 +1341,10 @@
     const body = document.createElement("div");
     body.className = "easydl-menu-body";
 
-    // Fallback stream if empty but video tag exists
+    // Fallback stream if empty but video tag has a direct http(s) URL (skip blob:/data:)
     let streamList = [...detectedStreams];
     if (streamList.length === 0) {
-      const v = document.querySelector("video");
+      const v = collectMediaElements().find(m => m.tagName === "VIDEO" && /^https?:\/\//i.test(m.currentSrc || m.src || ""));
       if (v && (v.currentSrc || v.src)) {
         streamList.push({
           url: v.currentSrc || v.src,
@@ -849,14 +1379,16 @@
           qSuffix = qMatch[1];
           displayTitle = displayTitle.replace(qMatch[1], "").trim();
         }
-        displayTitle = displayTitle.replace(/\s*[-|_|–—|\|]\s*(SupJav|JavDB|MissAV|YouTube|FC2|Dailymotion|Vimeo|Twitch|Bilibili|XVIDEOS|Pornhub|SpankBang|AV01\.tv|AV01\.media|AV01)\s*$/i, "");
-        displayTitle = displayTitle.replace(/^(AV01\.tv|AV01\.media|AV01)\s*[-|_|–—|\|]\s*/i, "");
-        displayTitle = displayTitle.replace(/\.(html?|m3u8|mp4|ts|mkv|webm|mp3|m4a|aac|flac|wav|ogg|opus)$/i, "");
+        displayTitle = displayTitle.replace(/\s*[-|_|–—|\|]\s*(SupJav|JavDB|MissAV|123AV|YouTube|FC2|Dailymotion|Vimeo|Twitch|Bilibili|XVIDEOS|Pornhub|SpankBang|AV01\.tv|AV01\.media|AV01|PikPak(?:\s+Cloud)?)\s*$/i, "");
+        displayTitle = displayTitle.replace(/^(AV01\.tv|AV01\.media|AV01|123AV)\s*[-|_|–—|\|]\s*/i, "");
+        displayTitle = displayTitle.replace(/\.(html?|m3u8|mp4|ts|mkv|webm|mp3|m4a|aac|flac|wav|ogg|opus|vtt|srt|ass|ssa)$/i, "");
         displayTitle = displayTitle.replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").trim();
         if (displayTitle.length > 50) {
           displayTitle = displayTitle.substring(0, 50).trim();
         }
-        const ext = s.isAudioOnly ? `.${s.audioFormat || "mp3"}` : ".mp4";
+        const ext = s.isSubtitleOnly
+          ? `${s.subtitleLang ? "." + s.subtitleLang : ""}${s.subtitleExt || ".vtt"}`
+          : (s.isAudioOnly ? `.${s.audioFormat || "mp3"}` : ".mp4");
         displayTitle = `${displayTitle}${qSuffix}${ext}`;
         titleDiv.textContent = displayTitle;
         titleDiv.title = titleDiv.textContent;
@@ -922,14 +1454,13 @@
           <span>다운로드</span>
         `;
 
-        dlBtn.onclick = (e) => {
-          e.stopPropagation();
-          triggerDownload(s, dlBtn, titleDiv.textContent);
-        };
-
-        card.onclick = (e) => {
-          triggerDownload(s, dlBtn, titleDiv.textContent);
-        };
+        // Clicks are handled by the window capture-phase delegation below
+        // (site pop-under handlers must not swallow our button clicks).
+        dlBtn.__easydlStream = s;
+        dlBtn.__easydlTitle = titleDiv.textContent;
+        card.__easydlStream = s;
+        card.__easydlBtn = dlBtn;
+        card.__easydlTitle = titleDiv.textContent;
 
         card.appendChild(info);
         card.appendChild(dlBtn);
@@ -945,29 +1476,47 @@
     footer.textContent = "EasyDownload 가속기로 고속 분할 다운로드됩니다.";
     menu.appendChild(footer);
 
-    document.body.appendChild(menu);
+    // Inline !important display: site CSS like javmit's
+    // `.single [class*="quality"]{display:none!important}` must never hide us.
+    menu.style.setProperty("display", "flex", "important");
+    getUiHostRoot().appendChild(menu);
     buttonEl.classList.add("active");
     currentDropdown = { menuEl: menu, buttonEl: buttonEl };
 
     positionDropdown(buttonEl, menu);
+    try {
+      const r = menu.getBoundingClientRect();
+      const cs = getComputedStyle(menu);
+      logUi(`menu rendered streams=${streamList.length} rect=${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)}x${Math.round(r.height)} display=${cs.display} visibility=${cs.visibility} opacity=${cs.opacity} z=${cs.zIndex} connected=${menu.isConnected}`);
+      setTimeout(() => {
+        const r2 = menu.getBoundingClientRect();
+        logUi(`menu after600ms connected=${menu.isConnected} rect=${Math.round(r2.left)},${Math.round(r2.top)},${Math.round(r2.width)}x${Math.round(r2.height)}`);
+      }, 600);
+    } catch (e) {
+      logUi("menu log error: " + String(e && e.message || e));
+    }
   }
 
   // Adjust dropdown position relative to button
   function positionDropdown(buttonEl, menu) {
     if (!buttonEl || !menu) return;
     const btnRect = buttonEl.getBoundingClientRect();
-    const menuWidth = 360;
+    const menuWidth = menu.offsetWidth || 380;
+    const menuHeight = menu.offsetHeight || 280;
 
     let top = btnRect.bottom + 6;
     let left = btnRect.right - menuWidth;
 
+    if (left + menuWidth > window.innerWidth - 10) {
+      left = Math.max(10, window.innerWidth - menuWidth - 10);
+    }
     if (left < 10) left = 10;
-    if (top + 280 > window.innerHeight) {
-      top = Math.max(10, btnRect.top - 290);
+    if (top + menuHeight > window.innerHeight - 10) {
+      top = Math.max(10, btnRect.top - menuHeight - 6);
     }
 
-    menu.style.top = Math.round(top) + "px";
-    menu.style.left = Math.round(left) + "px";
+    menu.style.setProperty("top", Math.round(top) + "px", "important");
+    menu.style.setProperty("left", Math.round(left) + "px", "important");
   }
 
   // Create or attach button to a target video or player iframe
@@ -988,22 +1537,158 @@
       </svg>
     `;
 
-    btn.onclick = (e) => {
-      e.stopPropagation();
-      e.preventDefault();
-      openDropdown(btn);
-    };
+    // handled by window capture-phase delegation
 
-    document.body.appendChild(btn);
+    getUiHostRoot().appendChild(btn);
     activeTargets.push({ targetElement: target, buttonEl: btn });
     updateAllButtonsUI();
   }
 
+  // Some players declare every quality in the DOM before playback starts
+  // (javmit.com: quality buttons carry data-src=".../1080p/index.m3u8" and
+  // data-label="1080P", plus og:video = master.m3u8). The manifest itself
+  // is only fetched after Play/ad, so webRequest sniffing sees nothing
+  // until then. Report the declared media URLs directly; the app resolves
+  // a master playlist to its best variant and sends this page as Referer
+  // (javmit's CDN 403s playlist/segments without it).
+  const reportedDeclaredUrls = new Set();
+  function scanDeclaredStreams() {
+    const mediaExtRe = /\.(m3u8|mpd|mp4|webm|m4v)(\?|#|$)/i;
+    const candidates = [];
+    document.querySelectorAll("[data-default-src], [data-src]").forEach(el => {
+      if (el.tagName === "VIDEO" || el.tagName === "AUDIO") return; // notifyTopMedia covers these
+      const raw = el.getAttribute("data-default-src") || el.getAttribute("data-src") || "";
+      if (raw && mediaExtRe.test(raw)) {
+        candidates.push({ raw: raw, label: (el.getAttribute("data-label") || "").trim() });
+      }
+    });
+    // javhd.today: each server button (Tubormax/Mangocloud/Myserver/...)
+    // carries base64 data-embeds (JSON list of embed_serverNN.php?p=TOKEN);
+    // the manifest only loads after Play in a cross-origin iframe. Report
+    // every server by name so the user can pick; the app resolves the
+    // chosen embed to its playlist/file and keeps that server on resume.
+    document.querySelectorAll("[data-embeds]").forEach(el => {
+      try {
+        const urls = JSON.parse(atob(el.getAttribute("data-embeds") || ""));
+        if (Array.isArray(urls)) {
+          const u = urls.find(x => typeof x === "string" && x.includes("embed_server"));
+          const name = (el.getAttribute("data-name") || "HLS").trim();
+          if (u) candidates.push({ raw: u, label: name });
+        }
+      } catch (e) {}
+    });
+    document.querySelectorAll('meta[property="og:video"], meta[property="og:video:url"], meta[name="twitter:player:stream"]').forEach(el => {
+      const raw = el.getAttribute("content") || "";
+      if (raw && mediaExtRe.test(raw)) candidates.push({ raw: raw, label: "" });
+    });
+    if (!candidates.length) return;
+
+    const v = document.querySelector("video");
+    const dur = (v && v.duration && !isNaN(v.duration) && isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
+    const res = (v && v.videoWidth && v.videoHeight) ? `${v.videoWidth}x${v.videoHeight}` : "";
+
+    for (const c of candidates) {
+      let url = c.raw;
+      if (!/^https?:\/\//i.test(url)) {
+        try { url = new URL(url, location.href).href; } catch (e) { continue; }
+      }
+      if (reportedDeclaredUrls.has(url)) continue;
+      reportedDeclaredUrls.add(url);
+
+      const isHls = /\.m3u8(\?|#|$)/i.test(url) || url.includes("embed_server");
+      let quality = isHls ? "HLS" : "원본 화질";
+      if (c.label) {
+        quality = /^auto$/i.test(c.label) ? "AUTO (최고 화질)" : c.label.replace(/P$/i, "p");
+      }
+      const streamObj = {
+        url: url,
+        dedupKey: "",
+        title: "",
+        preferTitle: false,
+        referer: location.href,
+        type: isHls ? "HLS" : "MP4 Video",
+        quality: quality,
+        duration: dur,
+        durationStr: formatDuration(dur),
+        resolution: res,
+        size: "",
+        isAudioOnly: false,
+        audioFormat: "mp3",
+        detectedAt: new Date().toLocaleTimeString()
+      };
+      addStream(streamObj);
+      chrome.runtime.sendMessage({ action: "videoDetected", stream: streamObj }).catch(() => {});
+    }
+  }
+
+  // Subtitle tracks declared on the <video> (javmit.com ships 13 languages
+  // as <track kind="subtitles" srclang="ko" src=".../subs/ko.vtt">).
+  // Report each as a downloadable entry so the dropdown/popup can save the
+  // .vtt next to the video file (same base name + ".ko.vtt").
+  const reportedSubtitleUrls = new Set();
+  function scanSubtitleTracks() {
+    const tracks = document.querySelectorAll('video track[kind="subtitles"], video track[kind="captions"]');
+    if (!tracks.length) return;
+    const pageLang = (document.documentElement.lang || "").toLowerCase();
+    const items = [];
+    tracks.forEach(tr => {
+      const raw = tr.getAttribute("src") || "";
+      if (!raw) return;
+      let url = raw;
+      if (!/^https?:\/\//i.test(url)) {
+        try { url = new URL(url, location.href).href; } catch (e) { return; }
+      }
+      if (reportedSubtitleUrls.has(url)) return;
+      const lang = (tr.getAttribute("srclang") || "").trim().toLowerCase();
+      const label = (tr.getAttribute("label") || "").trim();
+      const extMatch = url.match(/\.(vtt|srt|ass|ssa)(\?|#|$)/i);
+      items.push({
+        url: url,
+        lang: lang,
+        label: label,
+        ext: extMatch ? "." + extMatch[1].toLowerCase() : ".vtt",
+        // Korean / page language first, then the rest in page order
+        rank: (lang === "ko" || (pageLang && lang === pageLang)) ? 0 : 1
+      });
+    });
+    items.sort((a, b) => a.rank - b.rank);
+    for (const it of items) {
+      reportedSubtitleUrls.add(it.url);
+      const streamObj = {
+        url: it.url,
+        dedupKey: "",
+        title: "",
+        preferTitle: false,
+        referer: location.href,
+        type: "자막",
+        quality: `${it.label || it.lang || "자막"} 자막`,
+        duration: 0,
+        durationStr: "",
+        resolution: "",
+        size: "",
+        isAudioOnly: false,
+        audioFormat: "mp3",
+        isSubtitleOnly: true,
+        subtitleLang: it.lang,
+        subtitleExt: it.ext,
+        detectedAt: new Date().toLocaleTimeString()
+      };
+      addStream(streamObj);
+      chrome.runtime.sendMessage({ action: "videoDetected", stream: streamObj }).catch(() => {});
+    }
+  }
+
   // Scan Top Window for <video>, <audio> and Player <iframe> elements
   function scanPageTargets() {
-    // 1. Direct videos & audio elements
-    const mediaEls = document.querySelectorAll("video, audio");
-    mediaEls.forEach(m => attachButtonToTarget(m));
+    // 1. Direct videos & audio elements (including open Shadow DOM)
+    const mediaEls = collectMediaElements();
+    mediaEls.forEach(m => {
+      attachButtonToTarget(m);
+      notifyTopMedia(m);
+    });
+    scanPikPakResources();
+    scanDeclaredStreams();
+    scanSubtitleTracks();
 
     // 2. Player Iframes (e.g., embed, recordplay, player)
     const iframes = document.querySelectorAll("iframe");
@@ -1016,11 +1701,12 @@
     updatePositions();
   }
 
-  // Update position of all buttons to stay STRICTLY OUTSIDE and RIGHT ABOVE the video / iframe / audio
+  // Update position of all buttons to stay visible near the video / iframe / audio
   function updatePositions() {
+    const hostRoot = getUiHostRoot();
     for (let i = activeTargets.length - 1; i >= 0; --i) {
       const { targetElement, buttonEl } = activeTargets[i];
-      if (!document.contains(targetElement)) {
+      if (!targetElement.isConnected) {
         buttonEl.remove();
         activeTargets.splice(i, 1);
         continue;
@@ -1029,6 +1715,10 @@
       if (!showVideoButtons) {
         buttonEl.style.display = "none";
         continue;
+      }
+
+      if (buttonEl.parentElement !== hostRoot) {
+        hostRoot.appendChild(buttonEl);
       }
 
       const rect = targetElement.getBoundingClientRect();
@@ -1044,21 +1734,29 @@
       buttonEl.style.display = "inline-flex";
 
       // Positioning:
-      // STRICTLY ABOVE the media element (rect.top - 34px)
-      // Never render inside the video picture
+      // Prefer placing strictly ABOVE the player (rect.top - 34px).
+      // For full-viewport / fullscreen players whose top edge sits near y=0 (e.g., PikPak modal),
+      // place slightly below top overlay headers (y >= 70) so it does not collide with close (X) buttons.
+      const isFullViewportPlayer = !isAudio && rect.width >= window.innerWidth * 0.85 && rect.height >= window.innerHeight * 0.6;
       let top = rect.top - 34;
-      if (top < 4 && rect.bottom > 50) {
-        // If scrolled past top, clamp to 4px from viewport top
-        top = 4;
-      }
-
       let left = rect.right - 36; // 30px width + 6px right margin
+      if (top < 4 && rect.bottom > 50) {
+        if (isFullViewportPlayer) {
+          top = Math.max(70, Math.round(rect.top) + 18);
+          left = rect.right - 44;
+        } else {
+          top = 4;
+        }
+      }
       if (left < 6) left = 6;
 
       buttonEl.style.top = Math.round(top) + "px";
       buttonEl.style.left = Math.round(left) + "px";
 
       if (currentDropdown && currentDropdown.buttonEl === buttonEl) {
+        if (currentDropdown.menuEl.parentElement !== hostRoot) {
+          hostRoot.appendChild(currentDropdown.menuEl);
+        }
         positionDropdown(buttonEl, currentDropdown.menuEl);
       }
     }
@@ -1067,10 +1765,54 @@
   // Event Listeners for smooth positioning and dismissal
   window.addEventListener("scroll", updatePositions, { passive: true });
   window.addEventListener("resize", updatePositions, { passive: true });
-  setInterval(updatePositions, 350);
+  document.addEventListener("fullscreenchange", updatePositions);
+  document.addEventListener("webkitfullscreenchange", updatePositions);
+  setInterval(() => {
+    scanPikPakResources();
+    updatePositions();
+  }, 400);
 
-  // Close dropdown on click outside
+  // Capture-phase click delegation for our own UI. Sites like javmit.com
+  // bind capture click handlers on the player (pop-under ads) and other
+  // overlays can swallow clicks before a plain onclick on our button ever
+  // fires; handling the click at window capture (the earliest point) and
+  // stopping propagation keeps our button/dropdown working everywhere and
+  // also keeps the site's pop-under from firing on our clicks.
   window.addEventListener("click", (e) => {
+    const t = e.target;
+    if (t && t.closest) {
+      const floatBtn = t.closest(".easydl-video-btn");
+      if (floatBtn) {
+        logUi("floatBtn click");
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        openDropdown(floatBtn);
+        return;
+      }
+      if (t.closest(".easydl-menu-close")) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        closeDropdown();
+        return;
+      }
+      const dlBtn = t.closest(".easydl-dl-btn");
+      if (dlBtn && dlBtn.__easydlStream) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (!dlBtn.disabled) triggerDownload(dlBtn.__easydlStream, dlBtn, dlBtn.__easydlTitle);
+        return;
+      }
+      const card = t.closest(".easydl-stream-card");
+      if (card && card.__easydlStream) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (card.__easydlBtn && !card.__easydlBtn.disabled) {
+          triggerDownload(card.__easydlStream, card.__easydlBtn, card.__easydlTitle);
+        }
+        return;
+      }
+    }
+    // Close dropdown on click outside
     if (currentDropdown) {
       if (!currentDropdown.menuEl.contains(e.target) && !currentDropdown.buttonEl.contains(e.target)) {
         closeDropdown();
@@ -1100,6 +1842,8 @@
     window.addEventListener(evt, (e) => {
       if (e.target && (e.target.tagName === "VIDEO" || e.target.tagName === "AUDIO")) {
         enrichStreamsFromDOM();
+        notifyTopMedia(e.target);
+        scanPikPakResources();
       }
     }, true);
   });

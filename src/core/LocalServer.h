@@ -14,6 +14,7 @@ namespace EasyDownload {
 struct DownloadRequest {
     std::wstring url;
     std::wstring originalUrl;
+    std::wstring pageUrl;
     std::wstring filename;
     std::wstring referer;
     std::wstring cookies;
@@ -35,6 +36,13 @@ struct VideoDetectedInfo {
     std::wstring cookies;
     bool isAudioOnly{ false };
     std::wstring audioFormat;
+    // Pre-fetched HLS manifest text (browser-fetched). When present the app
+    // parses this instead of fetching the manifest URL itself (javideo edge
+    // 403s any non-browser fetch).
+    std::wstring playlistContent;
+    // Final URL of the fetched media playlist (edge URL after redirects).
+    // Segment URLs resolve against this, not against videoUrl.
+    std::wstring playlistBaseUrl;
 };
 
 class LocalServer {

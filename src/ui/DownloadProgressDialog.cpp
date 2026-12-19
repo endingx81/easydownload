@@ -19,6 +19,9 @@ struct DialogState {
     HWND hProgressBar{ NULL };
     bool wasActiveOnOpen{ false };
     bool autoClosed{ false };
+    bool detailsShown{ false };
+    int64_t lastLogVersion{ -1 };
+    int collapsedHeight{ 0 };
 };
 
 static std::map<std::wstring, HWND> s_activeDialogs;
@@ -89,6 +92,9 @@ INT_PTR CALLBACK DownloadProgressDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM
         SetDlgItemTextW(hDlg, IDC_LBL_PROG_FILENAME, pTask->GetFilename().c_str());
         SetDlgItemTextW(hDlg, IDC_LBL_PROG_SAVETO, pTask->GetSavePath().c_str());
         SetDlgItemTextW(hDlg, IDC_LBL_PROG_URL, pTask->GetDisplayUrl().c_str());
+        std::wstring pageUrl = pTask->GetPageUrl();
+        SetDlgItemTextW(hDlg, IDC_LBL_PROG_PAGE_URL, pageUrl.empty() ? L"-" : pTask->GetDisplayPageUrl().c_str());
+        EnableWindow(GetDlgItem(hDlg, IDC_BTN_PROG_COPY_PAGE), !pageUrl.empty());
 
         // Initialize Progress Bar
         HWND hPrg = GetDlgItem(hDlg, IDC_PRG_PROGRESS);
@@ -127,17 +133,42 @@ INT_PTR CALLBACK DownloadProgressDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM
         bool closeChecked = Settings::Instance().GetAutoCloseDownloadWindow() || s_autoCloseOnComplete;
         CheckDlgButton(hDlg, IDC_CHK_CLOSE_WHEN_DONE, closeChecked ? BST_CHECKED : BST_UNCHECKED);
 
+        // Detail log: monospace, hidden until 세부사항 is pressed.
+        HFONT hMono = CreateFontW(-12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            DEFAULT_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+        if (hMono) {
+            SendDlgItemMessageW(hDlg, IDC_TXT_PROG_LOG, WM_SETFONT, (WPARAM)hMono, TRUE);
+        }
+        RECT rcDlg = { 0 };
+        GetWindowRect(hDlg, &rcDlg);
+        pState->collapsedHeight = rcDlg.bottom - rcDlg.top;
+
         // Update timer (100ms)
         SetTimer(hDlg, 1, 100, NULL);
         return TRUE;
     }
 
     case WM_TIMER: {
+        if (wParam == 101) {
+            KillTimer(hDlg, 101);
+            SetDlgItemTextW(hDlg, IDC_BTN_PROG_COPY_PAGE, L"웹페이지 복사");
+            return TRUE;
+        }
         if (wParam == 1) {
             auto pState = (DialogState*)GetWindowLongPtrW(hDlg, GWLP_USERDATA);
             if (!pState || !pState->task) return 0;
 
             auto task = pState->task;
+            if (pState->detailsShown && task->GetLogVersion() != pState->lastLogVersion) {
+                pState->lastLogVersion = task->GetLogVersion();
+                HWND hLog = GetDlgItem(hDlg, IDC_TXT_PROG_LOG);
+                std::wstring logText = task->GetLogText();
+                SetWindowTextW(hLog, logText.c_str());
+                int len = GetWindowTextLengthW(hLog);
+                SendMessageW(hLog, EM_SETSEL, len, len);
+                SendMessageW(hLog, EM_SCROLLCARET, 0, 0);
+            }
             int64_t total = task->GetTotalBytes();
             int64_t down = task->GetDownloadedBytes();
             int64_t speed = task->GetCurrentSpeed();
@@ -262,6 +293,23 @@ INT_PTR CALLBACK DownloadProgressDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM
             s_autoCloseOnComplete = (IsDlgButtonChecked(hDlg, IDC_CHK_CLOSE_WHEN_DONE) == BST_CHECKED);
             return TRUE;
         }
+        case IDC_BTN_PROG_DETAILS: {
+            if (pState) {
+                pState->detailsShown = !pState->detailsShown;
+                HWND hLog = GetDlgItem(hDlg, IDC_TXT_PROG_LOG);
+                ShowWindow(hLog, pState->detailsShown ? SW_SHOW : SW_HIDE);
+                SetDlgItemTextW(hDlg, IDC_BTN_PROG_DETAILS,
+                                pState->detailsShown ? L"세부사항 숨기기" : L"세부사항");
+                RECT rcDlg = { 0 };
+                GetWindowRect(hDlg, &rcDlg);
+                int width = rcDlg.right - rcDlg.left;
+                int height = pState->collapsedHeight + (pState->detailsShown ? 150 : 0);
+                SetWindowPos(hDlg, NULL, 0, 0, width, height,
+                             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                pState->lastLogVersion = -1; // force log refresh on next timer tick
+            }
+            return TRUE;
+        }
         case IDC_BTN_PROG_PAUSE: {
             if (task) {
                 if (task->GetStatus() == TaskStatus::Downloading || task->GetStatus() == TaskStatus::Connecting) {
@@ -282,6 +330,16 @@ INT_PTR CALLBACK DownloadProgressDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM
         case IDC_BTN_PROG_OPEN_FILE: {
             if (task) {
                 ShellExecuteW(NULL, L"open", task->GetSavePath().c_str(), NULL, NULL, SW_SHOWNORMAL);
+            }
+            return TRUE;
+        }
+        case IDC_BTN_PROG_COPY_PAGE: {
+            if (task) {
+                std::wstring pageUrl = task->GetPageUrl();
+                if (!pageUrl.empty() && CopyTextToClipboard(hDlg, pageUrl)) {
+                    SetDlgItemTextW(hDlg, IDC_BTN_PROG_COPY_PAGE, L"복사 완료!");
+                    SetTimer(hDlg, 101, 1500, NULL);
+                }
             }
             return TRUE;
         }
