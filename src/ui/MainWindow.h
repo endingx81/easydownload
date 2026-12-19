@@ -43,6 +43,7 @@ private:
     void OnStartSelected();
     void OnPauseSelected();
     void OnDeleteSelected();
+    void OnDeleteAll();
     void OnOpenSelectedFolder();
     void OnOpenSelectedFile();
     void OnOpenSelectedBrowser();

@@ -196,8 +196,6 @@ void DownloadTask::Start() {
         }
     }
 
-    m_abortFlag = false;
-    m_pauseFlag = false;
     m_speedTracker.Reset();
     m_currentSpeed = 0;
     m_status = TaskStatus::Connecting;
@@ -206,14 +204,29 @@ void DownloadTask::Start() {
     AddLog(L"저장 위치: " + m_savePath);
     if (m_onStatusChanged) m_onStatusChanged(this);
 
-    if (m_mainThread.joinable()) {
-        m_mainThread.join();
+    if (m_workerRunning.load()) {
+        // Previous worker is still winding down (e.g. paused during URL
+        // extraction, which only watches the abort flag). Joining it here
+        // froze the UI when Start was pressed repeatedly. Abort it and let
+        // the worker thread itself restart once it exits.
+        m_pendingRestart = true;
+        m_abortFlag = true;
+        m_pauseFlag = false;
+        AddLog(L"이전 작업 정리 후 재시작 예약");
+        return;
     }
+    m_abortFlag = false;
+    m_pauseFlag = false;
+    if (m_mainThread.joinable()) {
+        m_mainThread.join(); // already finished; returns immediately
+    }
+    m_workerRunning = true;
     m_mainThread = std::thread(&DownloadTask::WorkerLoop, this);
 }
 
 void DownloadTask::Pause() {
     if (m_status != TaskStatus::Downloading && m_status != TaskStatus::Connecting) return;
+    m_pendingRestart = false;
     AddLog(L"사용자 중단");
     m_pauseFlag = true;
     m_status = TaskStatus::Paused;
@@ -285,6 +298,7 @@ void DownloadTask::Resume() {
 }
 
 void DownloadTask::Cancel() {
+    m_pendingRestart = false;
     m_abortFlag = true;
     m_pauseFlag = false;
     m_status = TaskStatus::Paused;
@@ -625,6 +639,27 @@ void DownloadTask::WorkerThreadFunc(HANDLE hTargetFile) {
 }
 
 void DownloadTask::WorkerLoop() {
+    for (;;) {
+        WorkerLoopOnce();
+        // Decide under m_startMutex so a Start() racing this exit either
+        // sees m_workerRunning=false (and spawns a new thread) or has its
+        // pending restart picked up here; never lost in between.
+        {
+            std::lock_guard<std::mutex> lock(m_startMutex);
+            if (!m_pendingRestart.exchange(false)) {
+                m_workerRunning = false;
+                break;
+            }
+            m_abortFlag = false;
+            m_pauseFlag = false;
+            m_status = TaskStatus::Connecting;
+        }
+        AddLog(L"재시작 실행");
+        if (m_onStatusChanged) m_onStatusChanged(this);
+    }
+}
+
+void DownloadTask::WorkerLoopOnce() {
     bool isYouTube = m_isYouTube ||
         (m_url.find(L"youtube.com/watch") != std::wstring::npos) ||
         (m_url.find(L"youtu.be/") != std::wstring::npos) ||

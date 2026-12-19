@@ -363,6 +363,7 @@ public:
 
 private:
     void WorkerLoop();
+    void WorkerLoopOnce();
     void WorkerThreadFunc(HANDLE hTargetFile);
     bool LoadResumeState();
     void CleanResumeState();
@@ -385,6 +386,8 @@ private:
     std::atomic<int64_t> m_currentSpeed{ 0 };
     std::atomic<bool> m_abortFlag{ false };
     std::atomic<bool> m_pauseFlag{ false };
+    std::atomic<bool> m_workerRunning{ false };
+    std::atomic<bool> m_pendingRestart{ false };
     std::atomic<bool> m_suppressResumeSave{ false };
     std::atomic<int> m_activeWorkers{ 0 };
     bool m_isHls{ false };

@@ -15,6 +15,7 @@
 #define ID_TASK_START                   1004
 #define ID_TASK_PAUSE                   1005
 #define ID_TASK_DELETE                  1006
+#define ID_TASK_DELETE_ALL              1024
 #define ID_TASK_OPEN_FOLDER             1007
 #define ID_TASK_OPEN_FILE               1008
 #define ID_TASK_SETTINGS                1009
@@ -168,4 +169,4 @@
 #define IDC_BTN_BATCH_PASTE             3513
 #define IDC_BTN_CHECK_UPDATE            3514
 
-#define APP_VERSION_STR                 L"1.8.48"
+#define APP_VERSION_STR                 L"1.8.49"

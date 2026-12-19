@@ -19,6 +19,7 @@
 #include <shellapi.h>
 #include <commdlg.h>
 #include <sstream>
+#include <algorithm>
 #include <iomanip>
 
 #define WM_TRAY_NOTIFY      (WM_APP + 100)
@@ -183,6 +184,71 @@ void MainWindow::UpdateDpiMetrics(UINT dpi) {
         DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
 }
 
+// Drag-select: press on a row and drag to select the whole range.
+namespace {
+int g_dragAnchor = -1;
+
+int ItemFromPoint(HWND hLv, int y) {
+    int count = ListView_GetItemCount(hLv);
+    if (count <= 0) return -1;
+    LVHITTESTINFO ht = {};
+    ht.pt = { 4, y };
+    int item = ListView_HitTest(hLv, &ht);
+    if (item >= 0) return item;
+    // Above first / below last visible row: clamp to the ends.
+    RECT rc = {};
+    ListView_GetItemRect(hLv, 0, &rc, LVIR_BOUNDS);
+    if (y < rc.top) return 0;
+    return count - 1;
+}
+
+void SelectRange(HWND hLv, int a, int b) {
+    if (a > b) std::swap(a, b);
+    int count = ListView_GetItemCount(hLv);
+    for (int i = 0; i < count; ++i) {
+        UINT state = (i >= a && i <= b) ? LVIS_SELECTED : 0;
+        ListView_SetItemState(hLv, i, state, LVIS_SELECTED);
+    }
+    ListView_SetItemState(hLv, b, LVIS_FOCUSED, LVIS_FOCUSED);
+}
+
+LRESULT CALLBACK ListViewDragProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam,
+                                  UINT_PTR, DWORD_PTR) {
+    switch (uMsg) {
+    case WM_LBUTTONDOWN: {
+        if (wParam & (MK_CONTROL | MK_SHIFT)) break; // keep native ctrl/shift selection
+        int item = ItemFromPoint(hWnd, (int)(short)HIWORD(lParam));
+        LVHITTESTINFO ht = {};
+        ht.pt = { (int)(short)LOWORD(lParam), (int)(short)HIWORD(lParam) };
+        if (ListView_HitTest(hWnd, &ht) < 0) break; // empty area: native marquee
+        g_dragAnchor = item;
+        SelectRange(hWnd, item, item);
+        SetFocus(hWnd);
+        SetCapture(hWnd);
+        return 0;
+    }
+    case WM_MOUSEMOVE:
+        if (g_dragAnchor >= 0 && (wParam & MK_LBUTTON)) {
+            int item = ItemFromPoint(hWnd, (int)(short)HIWORD(lParam));
+            if (item >= 0) SelectRange(hWnd, g_dragAnchor, item);
+            return 0;
+        }
+        break;
+    case WM_LBUTTONUP:
+        if (g_dragAnchor >= 0) {
+            g_dragAnchor = -1;
+            ReleaseCapture();
+            return 0;
+        }
+        break;
+    case WM_CAPTURECHANGED:
+        g_dragAnchor = -1;
+        break;
+    }
+    return DefSubclassProc(hWnd, uMsg, wParam, lParam);
+}
+} // namespace
+
 void MainWindow::InitControls() {
     HINSTANCE hInst = GetModuleHandle(NULL);
 
@@ -203,6 +269,7 @@ void MainWindow::InitControls() {
         { I_IMAGENONE, ID_TASK_START, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"▶ 시작 / 재시작" },
         { I_IMAGENONE, ID_TASK_PAUSE, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"⏸ 중단" },
         { I_IMAGENONE, ID_TASK_DELETE, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"🗑 삭제" },
+        { I_IMAGENONE, ID_TASK_DELETE_ALL, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"🧹 전체 삭제" },
         { 0, 0, 0, BTNS_SEP, {0}, 0, 0 },
         { I_IMAGENONE, ID_TASK_OPEN_FOLDER, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"📁 폴더 열기" },
         { I_IMAGENONE, ID_TASK_SETTINGS, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"⚙ 설정" },
@@ -221,6 +288,7 @@ void MainWindow::InitControls() {
         m_hWnd, (HMENU)200, hInst, NULL
     );
     ListView_SetExtendedListViewStyle(m_hListView, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
+    SetWindowSubclass(m_hListView, ListViewDragProc, 1, 0);
     SendMessage(m_hListView, WM_SETFONT, (WPARAM)m_hFont, TRUE);
 
     // Setup Columns
@@ -623,6 +691,18 @@ void MainWindow::OnDeleteSelected() {
     RefreshTasksList();
 }
 
+void MainWindow::OnDeleteAll() {
+    auto tasks = DownloadManager::Instance().GetAllTasks();
+    if (tasks.empty()) return;
+    std::wstring msg = L"다운로드 목록의 작업 " + std::to_wstring(tasks.size()) +
+        L"개를 전부 삭제할까요?\n(받아둔 파일은 지워지지 않습니다)";
+    if (MessageBoxW(m_hWnd, msg.c_str(), L"전체 삭제", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    for (const auto& t : tasks) {
+        DownloadManager::Instance().DeleteTask(t->GetId(), false);
+    }
+    RefreshTasksList();
+}
+
 void MainWindow::OnOpenSelectedFolder() {
     int sel = ListView_GetNextItem(m_hListView, -1, LVNI_SELECTED);
     if (sel >= 0) {
@@ -877,6 +957,7 @@ LRESULT MainWindow::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
         case ID_TASK_START: OnStartSelected(); break;
         case ID_TASK_PAUSE: OnPauseSelected(); break;
         case ID_TASK_DELETE: OnDeleteSelected(); break;
+        case ID_TASK_DELETE_ALL: OnDeleteAll(); break;
         case ID_TASK_OPEN_FOLDER: OnOpenSelectedFolder(); break;
         case ID_TASK_OPEN_FILE: OnOpenSelectedFile(); break;
         case ID_TASK_OPEN_BROWSER: OnOpenSelectedBrowser(); break;
