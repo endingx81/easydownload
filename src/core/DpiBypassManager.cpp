@@ -32,7 +32,7 @@ std::wstring DpiBypassManager::GetPresetName(int mode) const {
         return L"강력 모드 (GoodbyeDPI -5 + 패시브 RST 차단)";
     case 0:
     default:
-        return L"한국 통신사 표준 (GoodbyeDPI -5 + Yandex SafeDNS / 권장)";
+        return L"기본 (GoodbyeDPI -5 + Yandex SafeDNS / 권장)";
     }
 }
 
