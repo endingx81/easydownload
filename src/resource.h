@@ -169,4 +169,4 @@
 #define IDC_BTN_BATCH_PASTE             3513
 #define IDC_BTN_CHECK_UPDATE            3514
 
-#define APP_VERSION_STR                 L"1.8.49"
+#define APP_VERSION_STR                 L"1.8.50"

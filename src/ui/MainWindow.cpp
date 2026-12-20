@@ -182,6 +182,10 @@ void MainWindow::UpdateDpiMetrics(UINT dpi) {
     m_hBoldFont = CreateFontW(fontHeight, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
         DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+
+    for (HWND hBtn : m_buttons) {
+        if (hBtn) SendMessage(hBtn, WM_SETFONT, (WPARAM)m_hFont, TRUE);
+    }
 }
 
 // Drag-select: press on a row and drag to select the whole range.
@@ -247,38 +251,53 @@ LRESULT CALLBACK ListViewDragProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lP
     }
     return DefSubclassProc(hWnd, uMsg, wParam, lParam);
 }
+// Hover tracking for the owner-drawn command buttons.
+LRESULT CALLBACK ButtonHoverProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam,
+                                 UINT_PTR, DWORD_PTR) {
+    if (uMsg == WM_MOUSEMOVE && !GetWindowLongPtrW(hWnd, GWLP_USERDATA)) {
+        SetWindowLongPtrW(hWnd, GWLP_USERDATA, 1);
+        TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hWnd, 0 };
+        TrackMouseEvent(&tme);
+        InvalidateRect(hWnd, NULL, FALSE);
+    } else if (uMsg == WM_MOUSELEAVE) {
+        SetWindowLongPtrW(hWnd, GWLP_USERDATA, 0);
+        InvalidateRect(hWnd, NULL, FALSE);
+    }
+    return DefSubclassProc(hWnd, uMsg, wParam, lParam);
+}
 } // namespace
 
 void MainWindow::InitControls() {
     HINSTANCE hInst = GetModuleHandle(NULL);
 
-    // Create Toolbar
-    m_hToolbar = CreateWindowExW(
-        0, TOOLBARCLASSNAMEW, NULL,
-        WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | TBSTYLE_TOOLTIPS | TBSTYLE_WRAPABLE | CCS_TOP | CCS_NODIVIDER,
-        0, 0, 0, 0,
-        m_hWnd, (HMENU)100, hInst, NULL
-    );
-    SendMessage(m_hToolbar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
-    SendMessage(m_hToolbar, TB_SETEXTENDEDSTYLE, 0, TBSTYLE_EX_MIXEDBUTTONS);
-
-    TBBUTTON buttons[] = {
-        { I_IMAGENONE, ID_TASK_NEW, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"➕ 새 다운로드" },
-        { I_IMAGENONE, ID_TASK_NEW_VIDEO, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"🎬 비디오 다운로드" },
-        { 0, 0, 0, BTNS_SEP, {0}, 0, 0 },
-        { I_IMAGENONE, ID_TASK_START, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"▶ 시작 / 재시작" },
-        { I_IMAGENONE, ID_TASK_PAUSE, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"⏸ 중단" },
-        { I_IMAGENONE, ID_TASK_DELETE, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"🗑 삭제" },
-        { I_IMAGENONE, ID_TASK_DELETE_ALL, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"🧹 전체 삭제" },
-        { 0, 0, 0, BTNS_SEP, {0}, 0, 0 },
-        { I_IMAGENONE, ID_TASK_OPEN_FOLDER, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"📁 폴더 열기" },
-        { I_IMAGENONE, ID_TASK_SETTINGS, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"⚙ 설정" },
-        { 0, 0, 0, BTNS_SEP, {0}, 0, 0 },
-        { I_IMAGENONE, ID_EXTENSION_INSTALL, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"🧩 크롬 확장 설치" },
-        { I_IMAGENONE, ID_CHECK_UPDATE, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE, {0}, 0, (INT_PTR)L"🔄 업데이트" },
+    // Command buttons: owner-drawn so the label sits centered (the native
+    // toolbar reserved icon space above the text, pushing it to the bottom).
+    struct BtnDef { int id; const WCHAR* label; };
+    const BtnDef btnDefs[] = {
+        { ID_TASK_NEW,            L"➕ 새 다운로드" },
+        { ID_TASK_NEW_VIDEO,      L"🎬 비디오 다운로드" },
+        { 0,                      nullptr },
+        { ID_TASK_START,          L"▶ 시작 / 재시작" },
+        { ID_TASK_PAUSE,          L"⏸ 중단" },
+        { ID_TASK_DELETE,         L"🗑 삭제" },
+        { ID_TASK_DELETE_ALL,     L"🧹 전체 삭제" },
+        { 0,                      nullptr },
+        { ID_TASK_OPEN_FOLDER,    L"📁 폴더 열기" },
+        { ID_TASK_SETTINGS,       L"⚙ 설정" },
+        { 0,                      nullptr },
+        { ID_EXTENSION_INSTALL,   L"🧩 크롬 확장 설치" },
+        { ID_CHECK_UPDATE,        L"🔄 업데이트" },
     };
-    SendMessage(m_hToolbar, TB_ADDBUTTONS, _countof(buttons), (LPARAM)buttons);
-    SendMessage(m_hToolbar, TB_AUTOSIZE, 0, 0);
+    for (const auto& def : btnDefs) {
+        if (!def.label) { m_buttons.push_back(NULL); continue; } // separator
+        HWND hBtn = CreateWindowExW(
+            0, L"BUTTON", def.label,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 10, 10, m_hWnd, (HMENU)(INT_PTR)def.id, hInst, NULL);
+        SendMessage(hBtn, WM_SETFONT, (WPARAM)m_hFont, TRUE);
+        SetWindowSubclass(hBtn, ButtonHoverProc, 2, 0);
+        m_buttons.push_back(hBtn);
+    }
 
     // Create ListView (Clean single listview for all downloads)
     m_hListView = CreateWindowExW(
@@ -332,12 +351,31 @@ void MainWindow::InitControls() {
 }
 
 void MainWindow::Relayout(int width, int height) {
-    if (!m_hToolbar || !m_hListView || !m_hSegmentBar || !m_hStatusBar) return;
+    if (m_buttons.empty() || !m_hListView || !m_hSegmentBar || !m_hStatusBar) return;
 
-    SendMessage(m_hToolbar, TB_AUTOSIZE, 0, 0);
-    RECT tbRect = { 0 };
-    GetWindowRect(m_hToolbar, &tbRect);
-    int tbHeight = tbRect.bottom - tbRect.top;
+    // Lay out command buttons left to right, wrapping to a second row
+    // when the window is too narrow.
+    const int pad = MulDiv(6, m_dpi, 96);
+    const int gap = MulDiv(4, m_dpi, 96);
+    const int btnH = MulDiv(30, m_dpi, 96);
+    HDC hdc = GetDC(m_hWnd);
+    HFONT oldFont = (HFONT)SelectObject(hdc, m_hFont);
+    int x = pad, y = pad;
+    for (HWND hBtn : m_buttons) {
+        if (!hBtn) { x += MulDiv(10, m_dpi, 96); continue; } // separator
+        WCHAR label[64] = { 0 };
+        GetWindowTextW(hBtn, label, _countof(label));
+        SIZE sz = { 0 };
+        GetTextExtentPoint32W(hdc, label, (int)wcslen(label), &sz);
+        int btnW = sz.cx + MulDiv(22, m_dpi, 96);
+        if (x > pad && x + btnW > width - pad) { x = pad; y += btnH + gap; }
+        SetWindowPos(hBtn, NULL, x, y, btnW, btnH, SWP_NOZORDER);
+        x += btnW + gap;
+    }
+    SelectObject(hdc, oldFont);
+    ReleaseDC(m_hWnd, hdc);
+    int tbHeight = y + btnH + pad;
+    m_buttonBarHeight = tbHeight;
 
     SendMessage(m_hStatusBar, WM_SIZE, 0, 0);
     RECT sbRect = { 0 };
@@ -941,6 +979,41 @@ LRESULT MainWindow::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
         SetWindowPos(m_hWnd, NULL, prc->left, prc->top, prc->right - prc->left, prc->bottom - prc->top,
             SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
+    }
+    case WM_DRAWITEM: {
+        auto* dis = (DRAWITEMSTRUCT*)lParam;
+        if (dis->CtlType != ODT_BUTTON) break;
+        HDC hdc = dis->hDC;
+        RECT rc = dis->rcItem;
+        bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+        bool hover = GetWindowLongPtrW(dis->hwndItem, GWLP_USERDATA) != 0;
+        bool danger = dis->CtlID == ID_TASK_DELETE || dis->CtlID == ID_TASK_DELETE_ALL;
+
+        HBRUSH bgBrush = CreateSolidBrush(GetSysColor(COLOR_BTNFACE));
+        FillRect(hdc, &rc, bgBrush);
+        DeleteObject(bgBrush);
+
+        COLORREF fill = pressed ? RGB(219, 234, 254) : hover ? RGB(229, 231, 235) : RGB(255, 255, 255);
+        COLORREF border = pressed ? RGB(59, 130, 246) : RGB(209, 213, 219);
+        HBRUSH fillBrush = CreateSolidBrush(fill);
+        HPEN borderPen = CreatePen(PS_SOLID, 1, border);
+        HGDIOBJ oldBrush = SelectObject(hdc, fillBrush);
+        HGDIOBJ oldPen = SelectObject(hdc, borderPen);
+        int radius = MulDiv(8, m_dpi, 96);
+        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+        SelectObject(hdc, oldBrush);
+        SelectObject(hdc, oldPen);
+        DeleteObject(fillBrush);
+        DeleteObject(borderPen);
+
+        WCHAR label[64] = { 0 };
+        GetWindowTextW(dis->hwndItem, label, _countof(label));
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, danger ? RGB(185, 28, 28) : RGB(17, 24, 39));
+        HFONT oldFont = (HFONT)SelectObject(hdc, m_hFont);
+        DrawTextW(hdc, label, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(hdc, oldFont);
+        return TRUE;
     }
     case WM_TIMER: {
         if (wParam == ID_TIMER_UPDATE) {

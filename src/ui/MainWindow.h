@@ -58,7 +58,8 @@ private:
     void OnToggleChromeDoh();
 
     HWND m_hWnd{ NULL };
-    HWND m_hToolbar{ NULL };
+    std::vector<HWND> m_buttons;
+    int m_buttonBarHeight{ 0 };
     HWND m_hListView{ NULL };
     HWND m_hSegmentBar{ NULL };
     HWND m_hStatusBar{ NULL };
