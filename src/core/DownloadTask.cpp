@@ -1398,7 +1398,17 @@ void DownloadTask::WorkerLoopOnce() {
     }
 
     HttpHeadInfo info;
-    bool queryOk = HttpEngine::QueryUrlInfo(m_url, m_referer, m_cookies, info, m_userAgent);
+    bool queryOk = false;
+    // Probe can hang/fail transiently on redirecting hosts (streamtape
+    // get_video -> tapecontent); retry a few times before giving up.
+    for (int attempt = 0; attempt < 3 && !m_abortFlag && !m_pauseFlag; ++attempt) {
+        if (attempt > 0) {
+            AddLog(L"서버 응답 없음, 다시 시도 중 (" + std::to_wstring(attempt + 1) + L"/3)");
+            std::this_thread::sleep_for(std::chrono::seconds(2));
+        }
+        queryOk = HttpEngine::QueryUrlInfo(m_url, m_referer, m_cookies, info, m_userAgent);
+        if (queryOk) break;
+    }
 
     // If query failed or returned 401/403/404/410, try dynamic re-resolution once in case direct URL expired (TTL)
     if (!queryOk || info.statusCode >= 400) {

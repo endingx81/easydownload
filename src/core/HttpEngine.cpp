@@ -299,7 +299,7 @@ bool HttpEngine::QueryUrlInfo(
         0
     );
     if (!hSession) return false;
-    WinHttpSetTimeouts(hSession, 10000, 15000, 15000, 60000);
+    WinHttpSetTimeouts(hSession, 10000, 15000, 15000, 20000);
 
     HINTERNET hConnect = WinHttpConnect(hSession, host.c_str(), urlComp.nPort, 0);
     if (!hConnect) {
@@ -371,7 +371,14 @@ bool HttpEngine::QueryUrlInfo(
         0
     );
 
-    if (bSend && WinHttpReceiveResponse(hRequest, NULL)) {
+    BOOL bRecv = bSend && WinHttpReceiveResponse(hRequest, NULL);
+    if (!bRecv) {
+        // e.g. streamtape get_video redirect occasionally hangs in
+        // WinHttpReceiveResponse; log the Win32 error so the failure
+        // is diagnosable, caller retries the probe.
+        DebugLogHttp(L"QueryUrlInfoFail", url, (int)GetLastError());
+    }
+    if (bRecv) {
         DWORD statusCode = 0;
         DWORD dwSize = sizeof(statusCode);
         WinHttpQueryHeaders(
