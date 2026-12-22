@@ -870,13 +870,15 @@
   const expandedPlaylists = new Set();
   async function expandMasterPlaylist(stream) {
     const url = stream.url || "";
-    if (!/\.m3u8(\?|#|$)/i.test(url) || stream.resolution || expandedPlaylists.has(url)) return;
+    const looksHls = /\.m3u8(\?|#|$)/i.test(url) || (stream.type && stream.type.includes("HLS"));
+    if (!looksHls || stream.resolution || expandedPlaylists.has(url)) return;
     expandedPlaylists.add(url);
     try {
       const res = await fetch(url, { credentials: "include" });
+      logUi(`expandPlaylist status=${res.status} host=${new URL(url).hostname}`);
       if (!res.ok) return;
       const text = await res.text();
-      if (!text.includes("#EXT-X-STREAM-INF")) return; // media playlist, keep as-is
+      if (!text.includes("#EXT-X-STREAM-INF")) { logUi("expandPlaylist media playlist, keep"); return; }
       const lines = text.split("\n");
       const variants = [];
       for (let i = 0; i < lines.length; ++i) {
@@ -920,8 +922,9 @@
       variants.sort((a, b) => (parseInt(b.quality) || 0) - (parseInt(a.quality) || 0));
       variants.forEach(v => detectedStreams.push(v));
       updateAllButtonsUI();
+      logUi(`expandPlaylist variants=${variants.length}`);
       if (currentDropdown) renderDropdownMenu(currentDropdown.buttonEl);
-    } catch (e) {}
+    } catch (e) { logUi("expandPlaylist error: " + String(e && e.message || e)); }
   }
 
   function getUiHostRoot() {
@@ -1472,7 +1475,9 @@
         const metaDiv = document.createElement("div");
         metaDiv.className = "easydl-stream-meta";
 
-        const q = s.quality || (s.type && s.type.includes("HLS") ? "HLS" : (s.isAudioOnly ? "오디오" : "VIDEO"));
+        let q = s.quality || (s.type && s.type.includes("HLS") ? "HLS" : (s.isAudioOnly ? "오디오" : "VIDEO"));
+        const isRawPlaylist = /HLS/.test(q) && !s.resolution;
+        if (isRawPlaylist) q = "본편 영상 (최고 화질)";
         const isHigh = q.includes("1080") || q.includes("4K") || q.includes("HD");
         const isAudio = s.isAudioOnly || q.includes("오디오") || q.includes("MP3") || q.includes("M4A") || q.includes("Audio");
 
@@ -1504,6 +1509,8 @@
 
         // File Size (용량)
         let sizeText = s.size || "";
+        // Playlist file size (601 B) is not the video size; never show it.
+        if (isRawPlaylist && !/^~/.test(sizeText)) sizeText = "";
         if (sizeText) {
           const sizeSpan = document.createElement("span");
           sizeSpan.className = "easydl-meta-pill";
