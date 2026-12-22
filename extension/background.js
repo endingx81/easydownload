@@ -815,6 +815,13 @@ chrome.webRequest.onResponseStarted.addListener(
       return;
     }
 
+    // 1b. Ignore related-video preview clips (missav: d.surrit.com/<id>/preview.mp4
+    // for every related card) - they flooded the menu with 30+ entries that
+    // are not the playing video.
+    if (/\/preview\.(mp4|webm|m4v)(\?|#|$)/.test(url)) {
+      return;
+    }
+
     // 2. Ignore fragment chunks (.m4s, .ts, or byte-range requests) to prevent endless counter increase
     if (url.includes(".m4s") || url.includes(".ts") || url.includes("range=") || url.includes("sq=")) {
       return;

@@ -833,6 +833,8 @@
   // Add detected stream to cache
   function addStream(stream) {
     if (!stream || !stream.url) return;
+    // Related-video preview clips are not the playing video (missav).
+    if (/\/preview\.(mp4|webm|m4v)(\?|#|$)/i.test(stream.url)) return;
     const dedupKey = stream.dedupKey || "";
     if (lastPikPakFileId && dedupKey.startsWith("pikpak:") && !dedupKey.startsWith(`pikpak:${lastPikPakFileId}:`)) {
       return;
@@ -1343,6 +1345,14 @@
 
     // Fallback stream if empty but video tag has a direct http(s) URL (skip blob:/data:)
     let streamList = [...detectedStreams];
+    // Main video first: HLS playlists before plain files, longer duration
+    // before shorter, subtitles last.
+    streamList.sort((a, b) => {
+      const rank = (s) => s.isSubtitleOnly ? 2 : ((s.type && s.type.includes("HLS")) || /\.m3u8(\?|#|$)/i.test(s.url) ? 0 : 1);
+      const d = rank(a) - rank(b);
+      if (d !== 0) return d;
+      return (b.duration || 0) - (a.duration || 0);
+    });
     if (streamList.length === 0) {
       const v = collectMediaElements().find(m => m.tagName === "VIDEO" && /^https?:\/\//i.test(m.currentSrc || m.src || ""));
       if (v && (v.currentSrc || v.src)) {
