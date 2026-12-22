@@ -864,6 +864,64 @@
     }
     detectedStreams.push(stream);
     updateAllButtonsUI();
+    expandMasterPlaylist(stream);
+  }
+
+  const expandedPlaylists = new Set();
+  async function expandMasterPlaylist(stream) {
+    const url = stream.url || "";
+    if (!/\.m3u8(\?|#|$)/i.test(url) || stream.resolution || expandedPlaylists.has(url)) return;
+    expandedPlaylists.add(url);
+    try {
+      const res = await fetch(url, { credentials: "include" });
+      if (!res.ok) return;
+      const text = await res.text();
+      if (!text.includes("#EXT-X-STREAM-INF")) return; // media playlist, keep as-is
+      const lines = text.split("\n");
+      const variants = [];
+      for (let i = 0; i < lines.length; ++i) {
+        const line = lines[i].trim();
+        if (!line.startsWith("#EXT-X-STREAM-INF:")) continue;
+        const resM = line.match(/RESOLUTION=(\d+x\d+)/i);
+        const bwM = line.match(/BANDWIDTH=(\d+)/i);
+        let vUrl = "";
+        for (let j = i + 1; j < lines.length; ++j) {
+          const n = lines[j].trim();
+          if (n && !n.startsWith("#")) { vUrl = new URL(n, url).href; break; }
+        }
+        if (!vUrl) continue;
+        const resolution = resM ? resM[1] : "";
+        const height = resolution ? resolution.split("x")[1] + "p" : "";
+        variants.push({
+          url: vUrl,
+          dedupKey: "",
+          title: stream.title || "",
+          preferTitle: !!stream.preferTitle,
+          referer: stream.referer || location.href,
+          type: "HLS Stream",
+          quality: height || (bwM ? Math.round(parseInt(bwM[1]) / 1000) + "k" : "HLS"),
+          resolution: resolution,
+          duration: stream.duration || 0,
+          durationStr: stream.durationStr || "",
+          size: "",
+          isAudioOnly: false,
+          audioFormat: "mp3",
+          detectedAt: new Date().toLocaleTimeString()
+        });
+      }
+      if (!variants.length) return;
+      // Replace the raw master entry with its quality variants; also drop
+      // the raw media-playlist entry of the currently playing variant.
+      const variantUrls = new Set(variants.map(v => v.url));
+      for (let i = detectedStreams.length - 1; i >= 0; --i) {
+        const u = detectedStreams[i].url;
+        if (u === url || variantUrls.has(u)) detectedStreams.splice(i, 1);
+      }
+      variants.sort((a, b) => (parseInt(b.quality) || 0) - (parseInt(a.quality) || 0));
+      variants.forEach(v => detectedStreams.push(v));
+      updateAllButtonsUI();
+      if (currentDropdown) renderDropdownMenu(currentDropdown.buttonEl);
+    } catch (e) {}
   }
 
   function getUiHostRoot() {
@@ -1347,6 +1405,14 @@
     let streamList = [...detectedStreams];
     // Main video first: HLS playlists before plain files, longer duration
     // before shorter, subtitles last.
+    if (streamList.some(s => /\.m3u8(\?|#|$)/i.test(s.url))) {
+      streamList = streamList.filter(s => {
+        if (/\.m3u8(\?|#|$)/i.test(s.url) || s.isSubtitleOnly) return true;
+        const w = parseInt((s.resolution || "").split("x")[0]) || 0;
+        const isAdClip = (s.duration && s.duration <= 30) && (w > 0 && w <= 320);
+        return !isAdClip;
+      });
+    }
     streamList.sort((a, b) => {
       const rank = (s) => s.isSubtitleOnly ? 2 : ((s.type && s.type.includes("HLS")) || /\.m3u8(\?|#|$)/i.test(s.url) ? 0 : 1);
       const d = rank(a) - rank(b);
