@@ -8,6 +8,19 @@
 
   const isIframe = window.top !== window.self;
 
+  // After the extension is reloaded/updated, content scripts already in
+  // open pages are orphaned: chrome.runtime turns undefined and any
+  // sendMessage throws "Extension context invalidated". Go silent instead.
+  const runtimeAlive = () => {
+    try { return !!(typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id); }
+    catch (e) { return false; }
+  };
+  const safeSend = (msg) => {
+    if (!runtimeAlive()) return Promise.resolve(undefined);
+    try { return chrome.runtime.sendMessage(msg).catch(() => {}); }
+    catch (e) { return Promise.resolve(undefined); }
+  };
+
   // -------------------------------------------------------------
   // 1. SUBFRAME / IFRAME LOGIC: SNIFF ONLY, NO DOM BUTTONS
   // -------------------------------------------------------------
@@ -46,7 +59,7 @@
         else if (src.includes(".wav")) audioFmt = "wav";
         else if (src.includes(".ogg") || src.includes(".opus")) audioFmt = "ogg";
 
-        chrome.runtime.sendMessage({
+        safeSend({
           action: "videoDetected",
           stream: {
             url: src,
@@ -197,7 +210,7 @@
           if (src.includes("play.javideo.net/v/")) {
             mp = await fetchMediaPlaylist(src);
           }
-          chrome.runtime.sendMessage({
+          safeSend({
             action: "videoDetected",
             stream: buildHlsStreamObj(src, mp)
           }).catch(() => {});
@@ -219,7 +232,7 @@
         if (u.indexOf("play.javideo.net/v/") !== -1) {
           lastPerfSrc = u;
           const mp = await fetchMediaPlaylist(u);
-          chrome.runtime.sendMessage({
+          safeSend({
             action: "videoDetected",
             stream: buildHlsStreamObj(u, mp)
           }).catch(() => {});
@@ -245,7 +258,7 @@
     }
     let activeBridgeVideoUrl = "";
     function logBridge(msg) {
-      chrome.runtime.sendMessage({ action: "bridgeLog", msg: String(msg) }).catch(() => {});
+      safeSend({ action: "bridgeLog", msg: String(msg) }).catch(() => {});
     }
     async function fetchSegmentsInIframe(videoUrl, playlistContent, playlistBaseUrl) {
       if (location.hostname !== "play.javideo.net") return;
@@ -285,7 +298,7 @@
                 }
                 const buf = await r.arrayBuffer();
                 const b64 = arrayBufferToBase64(buf);
-                const res = await chrome.runtime.sendMessage({
+                const res = await safeSend({
                   action: "relayHlsSegment",
                   videoUrl: videoUrl,
                   idx: idx,
@@ -434,7 +447,7 @@
         const sendLinks = () => {
           const links = extractLinks();
           if (links.length === 0) return false;
-          chrome.runtime.sendMessage({
+          safeSend({
             action: "filecrypt-container",
             containerId,
             links
@@ -517,7 +530,7 @@
 
   // Permanent diagnostic logging to the app debug log (via background).
   function logUi(msg) {
-    try { chrome.runtime.sendMessage({ action: "bridgeLog", msg: "ui " + msg }).catch(() => {}); } catch (e) {}
+    try { safeSend({ action: "bridgeLog", msg: "ui " + msg }).catch(() => {}); } catch (e) {}
   }
 
   // Sanitize YouTube video URLs by removing playlist & tracking noise (&list=, &start_radio=, etc.)
@@ -1049,7 +1062,7 @@
     };
 
     addStream(streamObj);
-    chrome.runtime.sendMessage({ action: "videoDetected", stream: streamObj }).catch(() => {});
+    safeSend({ action: "videoDetected", stream: streamObj }).catch(() => {});
   }
 
   function scanPikPakResources() {
@@ -1112,7 +1125,7 @@
           detectedAt: new Date().toLocaleTimeString()
         };
         addStream(streamObj);
-        chrome.runtime.sendMessage({ action: "videoDetected", stream: streamObj }).catch(() => {});
+        safeSend({ action: "videoDetected", stream: streamObj }).catch(() => {});
       } catch (e) {}
     }
   }
@@ -1194,7 +1207,7 @@
     if (stream.isSubtitleOnly) {
       // Subtitles are plain files: hand them to the app's normal download
       // path (with this page as Referer) so they land next to the video.
-      chrome.runtime.sendMessage({
+      safeSend({
         action: "downloadUrl",
         url: stream.url,
         originalUrl: window.location.href,
@@ -1223,7 +1236,7 @@
       return;
     }
 
-    chrome.runtime.sendMessage({
+    safeSend({
       action: "downloadVideo",
       videoUrl: cleanYouTubeUrl(stream.url),
       title: streamTitle,
@@ -1352,8 +1365,8 @@
       if (!rendered) logUi("openDropdown getVideos timeout, rendering local streams=" + detectedStreams.length);
       renderOnce();
     }, 800);
-    chrome.runtime.sendMessage({ action: "getVideos" }, (res) => {
-      logUi(`openDropdown getVideos cb videos=${res && Array.isArray(res.videos) ? res.videos.length : "none"} err=${chrome.runtime.lastError ? chrome.runtime.lastError.message : ""}`);
+    safeSend({ action: "getVideos" }, (res) => {
+      logUi(`openDropdown getVideos cb videos=${res && Array.isArray(res.videos) ? res.videos.length : "none"} err=${(typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.lastError) ? chrome.runtime.lastError.message : ""}`);
       if (res && Array.isArray(res.videos)) {
         res.videos.forEach(s => addStream(s));
       }
@@ -1700,7 +1713,7 @@
         detectedAt: new Date().toLocaleTimeString()
       };
       addStream(streamObj);
-      chrome.runtime.sendMessage({ action: "videoDetected", stream: streamObj }).catch(() => {});
+      safeSend({ action: "videoDetected", stream: streamObj }).catch(() => {});
     }
   }
 
@@ -1757,7 +1770,7 @@
         detectedAt: new Date().toLocaleTimeString()
       };
       addStream(streamObj);
-      chrome.runtime.sendMessage({ action: "videoDetected", stream: streamObj }).catch(() => {});
+      safeSend({ action: "videoDetected", stream: streamObj }).catch(() => {});
     }
   }
 
@@ -1932,7 +1945,7 @@
   });
 
   // Initial query from background
-  chrome.runtime.sendMessage({ action: "getVideos" }, (res) => {
+  safeSend({ action: "getVideos" }, (res) => {
     if (res && Array.isArray(res.videos)) {
       res.videos.forEach(s => addStream(s));
     }
@@ -1957,7 +1970,7 @@
       if (rawUrl !== lastYouTubeUrl) {
         detectedStreams = [];
         lastYouTubeUrl = rawUrl;
-        chrome.runtime.sendMessage({ action: "resetTabVideos", url: currentUrl }).catch(() => {});
+        safeSend({ action: "resetTabVideos", url: currentUrl }).catch(() => {});
       }
 
       let ytTitle = document.title ? document.title.replace(/\s*-\s*YouTube\s*$/i, "").trim() : "YouTube 동영상";

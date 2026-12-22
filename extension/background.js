@@ -312,11 +312,15 @@ chrome.runtime.onInstalled.addListener(() => {
     videoSnifferEnabled: true
   });
 
-  // Create context menu
-  chrome.contextMenus.create({
-    id: "easydownload-link",
-    title: "EasyDownload로 다운로드",
-    contexts: ["link", "video", "audio"]
+  // Create context menu (remove first: onInstalled also fires on update,
+  // and creating an existing id logs "duplicate id" in the error list)
+  chrome.contextMenus.removeAll(() => {
+    void chrome.runtime.lastError;
+    chrome.contextMenus.create({
+      id: "easydownload-link",
+      title: "EasyDownload로 다운로드",
+      contexts: ["link", "video", "audio"]
+    }, () => { void chrome.runtime.lastError; });
   });
 });
 
