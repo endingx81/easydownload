@@ -747,10 +747,16 @@ void MainWindow::OnOpenSelectedFolder() {
         auto tasks = DownloadManager::Instance().GetAllTasks();
         if (sel < (int)tasks.size()) {
             std::wstring path = tasks[sel]->GetSavePath();
-            WCHAR dir[MAX_PATH] = { 0 };
-            wcscpy_s(dir, path.c_str());
-            PathRemoveFileSpecW(dir);
-            ShellExecuteW(NULL, L"open", dir, NULL, NULL, SW_SHOWNORMAL);
+            if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                // Open the folder with the downloaded file selected.
+                std::wstring param = L"/select,\"" + path + L"\"";
+                ShellExecuteW(NULL, L"open", L"explorer.exe", param.c_str(), NULL, SW_SHOWNORMAL);
+            } else {
+                WCHAR dir[MAX_PATH] = { 0 };
+                wcscpy_s(dir, path.c_str());
+                PathRemoveFileSpecW(dir);
+                ShellExecuteW(NULL, L"open", dir, NULL, NULL, SW_SHOWNORMAL);
+            }
         }
     }
 }
