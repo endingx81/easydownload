@@ -108,7 +108,7 @@ DownloadTask::DownloadTask(
 
     m_isHls = (m_url.find(L".m3u8") != std::wstring::npos) ||
               (m_url.find(L"playlist.txt") != std::wstring::npos) ||
-              (m_url.find(L"index.txt") != std::wstring::npos) ||
+              ((m_url.find(L"index") != std::wstring::npos) && (m_url.find(L".txt") != std::wstring::npos)) ||
               (m_url.find(L"master.txt") != std::wstring::npos) ||
               (m_url.find(L"embed_server") != std::wstring::npos &&
                m_url.find(L"pl=") != std::wstring::npos);
@@ -978,7 +978,7 @@ void DownloadTask::WorkerLoopOnce() {
     bool isHls = m_isHls ||
         (m_url.find(L".m3u8") != std::wstring::npos) ||
         (m_url.find(L"playlist.txt") != std::wstring::npos) ||
-        (m_url.find(L"index.txt") != std::wstring::npos) ||
+        ((m_url.find(L"index") != std::wstring::npos) && (m_url.find(L".txt") != std::wstring::npos)) ||
         (m_url.find(L"master.txt") != std::wstring::npos) ||
         (m_url.find(L"embed_server") != std::wstring::npos &&
          m_url.find(L"pl=") != std::wstring::npos);

@@ -137,7 +137,7 @@ std::shared_ptr<DownloadTask> DownloadManager::AddTask(
                          Av01Extractor::IsSupported(url) ||
                          (url.find(L".m3u8") != std::wstring::npos) ||
                          (url.find(L"playlist.txt") != std::wstring::npos) ||
-                         (url.find(L"index.txt") != std::wstring::npos) ||
+                         ((url.find(L"index") != std::wstring::npos) && (url.find(L".txt") != std::wstring::npos)) ||
                          (url.find(L"master.txt") != std::wstring::npos);
 
     std::wstring audioExt = audioFormat.empty() ? L".mp3" : (L"." + audioFormat);
