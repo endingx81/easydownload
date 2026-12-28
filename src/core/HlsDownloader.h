@@ -22,6 +22,7 @@ struct HlsPlaylistInfo {
     bool isMaster{ false };
     std::vector<StreamQuality> qualities;
     std::wstring initSegmentUrl; // Fragmented MP4 / CMAF initialization segment URL (#EXT-X-MAP)
+    std::wstring audioPlaylistUrl; // Separate audio rendition (#EXT-X-MEDIA TYPE=AUDIO), javideo
     std::vector<std::wstring> segmentUrls;
     double totalDuration{ 0.0 };
 };

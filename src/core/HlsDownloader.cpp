@@ -86,6 +86,7 @@ bool HlsDownloader::ParsePlaylistContent(
 
     outInfo.qualities.clear();
     outInfo.initSegmentUrl.clear();
+    outInfo.audioPlaylistUrl.clear();
     outInfo.segmentUrls.clear();
     outInfo.totalDuration = 0.0;
     outInfo.isMaster = false;
@@ -150,6 +151,19 @@ bool HlsDownloader::ParsePlaylistContent(
             }
             outInfo.qualities.push_back(currentQuality);
             expectingMediaPlaylist = false;
+        } else if (line.rfind(L"#EXT-X-MEDIA:", 0) == 0) {
+            // Separate audio rendition (javideo: video variants are
+            // video-only, audio lives in its own playlist).
+            if (line.find(L"TYPE=AUDIO") != std::wstring::npos && outInfo.audioPlaylistUrl.empty()) {
+                size_t uriPos = line.find(L"URI=\"");
+                if (uriPos != std::wstring::npos) {
+                    uriPos += 5;
+                    size_t endQuote = line.find(L'\"', uriPos);
+                    if (endQuote != std::wstring::npos) {
+                        outInfo.audioPlaylistUrl = AppendAuthQuery(ResolveUrl(playlistUrl, line.substr(uriPos, endQuote - uriPos)));
+                    }
+                }
+            }
         } else if (line.rfind(L"#EXT-X-MAP:", 0) == 0) {
             // Fragmented MP4 / CMAF initialization segment
             size_t uriPos = line.find(L"URI=\"");
@@ -208,6 +222,29 @@ bool HlsDownloader::ParsePlaylist(
     std::string rawData;
     if (!HttpEngine::DownloadBuffer(playlistUrl, referer, cookies, rawData, abortFlag)) {
         return false;
+    }
+
+    // javideo disguises playlists as decimal byte values, one per line
+    // ("35\n69\n88..." = "#EX..."). Decode before parsing.
+    if (rawData.rfind("#EXTM3U", 0) != 0) {
+        std::string decoded;
+        decoded.reserve(rawData.size() / 3);
+        size_t pos = 0;
+        bool ok = true;
+        while (pos < rawData.size()) {
+            size_t nl = rawData.find('\n', pos);
+            std::string tok = rawData.substr(pos, (nl == std::string::npos ? rawData.size() : nl) - pos);
+            pos = (nl == std::string::npos) ? rawData.size() : nl + 1;
+            size_t b = tok.find_first_not_of(" \t\r");
+            if (b == std::string::npos) continue;
+            size_t e = tok.find_last_not_of(" \t\r");
+            tok = tok.substr(b, e - b + 1);
+            if (tok.empty() || tok.find_first_not_of("0123456789") != std::string::npos) { ok = false; break; }
+            int v = std::stoi(tok);
+            if (v < 0 || v > 255) { ok = false; break; }
+            decoded.push_back((char)v);
+        }
+        if (ok && decoded.rfind("#EXTM3U", 0) == 0) rawData = decoded;
     }
 
     // Convert UTF-8 rawData to wide
@@ -295,6 +332,7 @@ bool HlsDownloader::DownloadHlsStream(
     // If master, select highest resolution quality -- unless the user
     // had picked a specific variant (e.g. index-f2 for 720p); a resume
     // re-extracts a fresh master and must not silently upgrade quality.
+    std::wstring audioPlaylistUrl = info.audioPlaylistUrl;
     if (info.isMaster && !info.qualities.empty()) {
         std::wstring bestUrl = info.qualities.back().url;
         int bestBandwidth = -1;
@@ -315,6 +353,23 @@ bool HlsDownloader::DownloadHlsStream(
         }
         if (!ParsePlaylist(bestUrl, referer, cookies, info, abortFlag)) {
             return false;
+        }
+    }
+
+    // Variant picked directly (index-s1080p-v1.txt): audio rendition is
+    // only named in the sibling master.txt. Fetch it to find the audio.
+    if (audioPlaylistUrl.empty() && playlistUrl.find(L"-v") != std::wstring::npos &&
+        playlistUrl.find(L".txt") != std::wstring::npos) {
+        size_t slash = playlistUrl.find_last_of(L'/');
+        if (slash != std::wstring::npos) {
+            std::wstring masterUrl = playlistUrl.substr(0, slash + 1) + L"master.txt";
+            HlsPlaylistInfo masterInfo;
+            std::atomic<bool> dummyAbort{ false };
+            if (ParsePlaylist(masterUrl, referer, cookies, masterInfo, dummyAbort) &&
+                !masterInfo.audioPlaylistUrl.empty()) {
+                audioPlaylistUrl = masterInfo.audioPlaylistUrl;
+                Log(L"별도 오디오 트랙 발견: " + audioPlaylistUrl);
+            }
         }
     }
 
@@ -871,6 +926,60 @@ bool HlsDownloader::DownloadHlsStream(
 
     CloseHandle(hTarget);
     RemoveDirectoryW(cacheDir.c_str());
+
+    // Separate audio rendition: download it and mux into the video.
+    // Without this the result is a silent video-only file (javideo).
+    if (!audioPlaylistUrl.empty() && !abortFlag && !pauseFlag) {
+        Log(L"오디오 트랙 다운로드 중...");
+        std::wstring audioPath = outPath + L".audio.tmp.mp4";
+        std::wstring muxPath = outPath + L".mux.tmp.mp4";
+        bool audioOk = DownloadHlsStream(audioPlaylistUrl, audioPath, referer, cookies,
+                                         maxWorkers, abortFlag, pauseFlag,
+                                         progressCallback, tokenRefresher,
+                                         nullptr, segmentProvider, logCallback, L"");
+        if (audioOk) {
+            std::wstring ffmpegDir = FindFfmpegLocation();
+            if (!ffmpegDir.empty()) {
+                std::wstring cmdLine = L"\"" + ffmpegDir + L"\\ffmpeg.exe\" -hide_banner -v error -i \"" +
+                    outPath + L"\" -i \"" + audioPath +
+                    L"\" -map 0:v -map 1:a -c copy -movflags +faststart -y \"" + muxPath + L"\"";
+                STARTUPINFOW si = { sizeof(si) };
+                si.dwFlags = STARTF_USESHOWWINDOW;
+                si.wShowWindow = SW_HIDE;
+                PROCESS_INFORMATION pi = { 0 };
+                std::vector<WCHAR> cmdBuf(cmdLine.begin(), cmdLine.end());
+                cmdBuf.push_back(L'\0');
+                if (CreateProcessW(NULL, cmdBuf.data(), NULL, NULL, FALSE,
+                                   CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+                    WaitForSingleObject(pi.hProcess, INFINITE);
+                    DWORD exitCode = 1;
+                    GetExitCodeProcess(pi.hProcess, &exitCode);
+                    CloseHandle(pi.hProcess);
+                    CloseHandle(pi.hThread);
+                    WIN32_FILE_ATTRIBUTE_DATA fad = { 0 };
+                    bool muxValid = exitCode == 0 &&
+                        GetFileAttributesExW(muxPath.c_str(), GetFileExInfoStandard, &fad) &&
+                        ((((int64_t)fad.nFileSizeHigh) << 32) | fad.nFileSizeLow) > 1024;
+                    if (muxValid) {
+                        DeleteFileW(outPath.c_str());
+                        MoveFileW(muxPath.c_str(), outPath.c_str());
+                        Log(L"오디오 합치기 완료");
+                    } else {
+                        DeleteFileW(muxPath.c_str());
+                        Log(L"오디오 합치기 실패: 영상만 저장됨");
+                    }
+                } else {
+                    Log(L"오디오 합치기 실패: ffmpeg 실행 불가, 영상만 저장됨");
+                }
+            } else {
+                Log(L"오디오 합치기 실패: ffmpeg 없음, 영상만 저장됨");
+            }
+            DeleteFileW(audioPath.c_str());
+        } else {
+            Log(L"오디오 트랙 다운로드 실패: 영상만 저장됨");
+            DeleteFileW(audioPath.c_str());
+        }
+    }
     return true;
 }
 
