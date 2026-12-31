@@ -24,6 +24,23 @@ static LONG WINAPI ApplicationCrashHandler(EXCEPTION_POINTERS* pExceptionPointer
 }
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nCmdShow) {
+    // easyinstall --register/--unregister defense (v1.8.60): the
+    // installer opt-in is OFF for EasyDownload, so install/uninstall
+    // never calls this. If an old installer calls it anyway, exit
+    // silently with no window -- before the single-instance check,
+    // so it cannot foreground the already-running window either.
+    // Exact single-argument match only (a file path containing
+    // "--register" must not trigger this).
+    {
+        int regArgc = 0;
+        LPWSTR* regArgv = CommandLineToArgvW(GetCommandLineW(), &regArgc);
+        bool silentSwitch = regArgc == 2 && regArgv && regArgv[1] &&
+            (_wcsicmp(regArgv[1], L"--register") == 0 ||
+             _wcsicmp(regArgv[1], L"--unregister") == 0);
+        if (regArgv) LocalFree(regArgv);
+        if (silentSwitch) return 0;
+    }
+
     SetUnhandledExceptionFilter(ApplicationCrashHandler);
 
     // 0. Ensure application directory is searched for DLLs (e.g. WinDivert.dll)

@@ -1,4 +1,4 @@
-# AI 에이전트 개발 행동 강령 및 실수 방지 지침 (Core Rules & Anti-Patterns)
+﻿# AI 에이전트 개발 행동 강령 및 실수 방지 지침 (Core Rules & Anti-Patterns)
 
 **[경고] 본 문서는 단순 기능 설명서나 커밋 로그가 아닙니다.**  
 AI 에이전트(당신)가 개발 중 **실제로 저질렀던 치명적인 실수들을 박제하고 영구히 재발을 방지**하기 위한 강령입니다.  
@@ -1490,3 +1490,32 @@ AI 에이전트(당신)가 개발 중 **실제로 저질렀던 치명적인 실�
 ### 🎬 v1.8.48 / 확장 1.7.24 (2026-12-18) — javhd 서버 선택
 - **구조**: 시청 페이지 서버 버튼(Tubormax=vsembed 19분 파트, Mangocloud=vidara 61분 1080p, Myserver/BpServer=streamhg, STserver=streamtape mp4 한 파일, Limecloud=voe)마다 `data-embeds`가 따로 있음. 기본값 Tubormax는 조각 유실이 있었음.
 - **구현/방지 원칙**: 확장은 모든 서버를 이름과 함께 보고해 사용자가 고르게 할 것. 앱 추출기는 json의 `playlist`/`src`/`media`를 모두 처리하고, 재시작 시 페이지 URL이 아니라 사용자가 고른 embed URL(m_originalUrl)에서 재추출해 서버 선택을 유지할 것. streamtape mp4는 HLS가 아닌 일반 파일로 받을 것.
+
+## 공통 규칙: 설치 완료 전 프로그램 실행 금지 (2026-12-31 사용자 지시)
+- 설치 프로그램(Setup)은 설치가 완전히 끝난 뒤에만 프로그램을 실행한다. 파일 복사·바로가기·시작프로그램 등록·제거 정보 등록이 끝나기 전에 프로그램 창(설정 창 포함)이 뜨면 안 된다.
+- 실행은 설치 완료 화면의 "프로그램 실행" 체크박스(기본 체크)를 켠 상태로 완료 버튼을 눌렀을 때만 한다.
+- 업데이트 설치 경로도 같다: 설치가 완전히 끝난 뒤에만 프로그램을 재실행한다.
+- 단일 인스턴스 앱은 설치 중 실행되면 설정 창을 띄울 수 있으므로, 설치 중 앱을 실행해 검증/등록하는 방식은 금지한다. 검증은 --selftest 같은 창 없는 모드로 한다.
+- 이 규칙은 모든 프로그램 공통이다. (EasyCapture v1.0.0에서 설치 완료 전에 프로그램 창이 먼저 떠서 사용자가 지적함 — 반복되는 문제라 공통사항으로 기록)
+- **easyinstall의 `--register`/`--unregister` 자동 호출은 기본 꺼짐(opt-in)이다 (2026-12-31 사용자 결정, easyinstall v1.0.12).** 파일 연결·셸 메뉴 등록이 필요한 프로그램만 패키징 시 `package_dist.ps1 -Register`(또는 easyinstall CLI `--register 1`, GUI 체크박스)로 켠다. opt-in 현황: clearMax·easypic·easyzip(파일 연결/셸 메뉴), easycapture(시작프로그램 경로 갱신/해제), easyplayer(--unregister 파일 연결 정리). 나머지는 호출하지 않는다. 그래도 프로그램 진입부에서 `--register`/`--unregister`를 창 없이 처리하는 무음 처리는 방어선으로 유지한다.
+
+### v1.8.60 --register/--unregister 무음 방어선 + opt-in OFF 패키징 (2026-12-31)
+- 배경: easyinstall v1.0.12부터 설치기의 `--register`/`--unregister`
+  자동 호출은 기본 꺼짐(opt-in)이다. EasyDownload는 파일 연결/셸
+  메뉴 등록이 없어 opt-in OFF(호출 자체 없음)로 패키징한다.
+- 수정: 진입부(`wWinMain` 맨 앞, 단일 인스턴스 검사보다 먼저)에
+  `--register`/`--unregister` 정확히 하나의 인자일 때 창 없이
+  즉시 종료하는 무음 방어선 추가. 구버전 설치기가 호출해도
+  실행 중인 창을 앞으로 끌어오지 않는다. 버전 1.8.59 -> 1.8.60
+  (`easydownload.rc`, `APP_VERSION_STR`). 확장 1.7.28 변경 없음.
+- 검증: 빌드 오류/경고 0. `--register`/`--unregister` 직접 실행
+  각각 즉시 종료(exit 0) + 레지스트리 스냅샷 무변화 + 실행 중인
+  사용자 프로세스(PID 동일) 무접촉. Setup 메타데이터
+  `runRegisterCommand=0` 확인(설치기가 호출하지 않음), 페이로드
+  확장 manifest 1.7.28 확인. 임시 설치 검증은 사용자
+  EasyDownload가 실행 중이라 하지 않았다: 설치기 `--update`
+  경로는 같은 exe 이름 프로세스를 경로 무관하게 종료하므로
+  임시 설치가 사용자 실행본을 죽인다.
+- 배포: dist Setup.exe 28,331,341 / Setup.zip 28,067,062
+  (2개만, bin\Release 입력, `-Register` 없음). programs 배포는
+  별도 순차 처리. 설치는 사용자 몫.
