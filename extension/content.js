@@ -495,6 +495,20 @@
   const activeTargets = []; // { targetElement, buttonEl }
   let currentDropdown = null;
   let showVideoButtons = true;
+  let appRunning = true;
+  function refreshAppRunning() {
+    safeSend({ action: "checkStatus" }).then((res) => {
+      const running = !!(res && res.running);
+      if (running !== appRunning) {
+        appRunning = running;
+        if (!appRunning) closeDropdown();
+        updatePositions();
+        if (appRunning) scanPageTargets();
+      }
+    }).catch(() => {});
+  }
+  refreshAppRunning();
+  setInterval(refreshAppRunning, 5000);
 
   // Real-time synchronization of floating video button visibility setting
   try {
@@ -1220,6 +1234,10 @@
             dlBtn.style.background = "#10b981";
             dlBtn.style.borderColor = "#10b981";
             setTimeout(() => { closeDropdown(); }, 800);
+          } else if (res && res.appOff) {
+            appRunning = false;
+            closeDropdown();
+            updatePositions();
           } else {
             dlBtn.textContent = "실패";
             dlBtn.style.background = "#ef4444";
@@ -1254,6 +1272,10 @@
           setTimeout(() => {
             closeDropdown();
           }, 800);
+        } else if (res && res.appOff) {
+          appRunning = false;
+          closeDropdown();
+          updatePositions();
         } else {
           dlBtn.textContent = "실패";
           dlBtn.style.background = "#ef4444";
@@ -1801,7 +1823,7 @@
   function updatePositions() {
     // Fullscreen: hide the floating buttons (and any open menu) so
     // they don't sit over the video.
-    if (document.fullscreenElement || document.webkitFullscreenElement) {
+    if (!appRunning || document.fullscreenElement || document.webkitFullscreenElement) {
       if (currentDropdown) closeDropdown();
       for (const { buttonEl } of activeTargets) buttonEl.style.display = "none";
       return;

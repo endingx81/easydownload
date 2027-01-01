@@ -60,6 +60,10 @@ function filecryptFinish(reason) {
 async function filecryptOpenNext() {
   filecryptClearTimer();
   if (!filecryptState.active) return;
+  if (!(await isAppRunning(true))) {
+    filecryptFinish("desktop app not running");
+    return;
+  }
   if (filecryptState.index >= filecryptState.links.length) {
     filecryptFinish("all links resolved");
     return;
@@ -99,11 +103,15 @@ function filecryptAdvance() {
   filecryptOpenNext();
 }
 
-function filecryptStart(containerId, links) {
-  if (!links || links.length === 0) return;
+async function filecryptStart(containerId, links) {
+  if (!links || links.length === 0) return false;
+  if (!(await isAppRunning(true))) {
+    console.log("[EasyDownload] Desktop app not running, ignoring filecrypt container.");
+    return false;
+  }
   if (filecryptState.active) {
     console.warn("[EasyDownload] Filecrypt already running, ignoring new container:", containerId);
-    return;
+    return false;
   }
   filecryptState.active = true;
   filecryptState.containerId = containerId;
@@ -114,6 +122,7 @@ function filecryptStart(containerId, links) {
   filecryptState.popups = [];
   console.log("[EasyDownload] Filecrypt container:", containerId, "links:", links.length);
   filecryptOpenNext();
+  return true;
 }
 
 function formatBytes(bytes) {
@@ -326,13 +335,36 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
-// Check if desktop app is running
-async function isAppRunning() {
+// Check if desktop app is running. Cached briefly so high-frequency
+// callers (webRequest sniffer, bridge logs) do not ping per event;
+// pass force=true at decision points that must not act on stale state
+// (download intercept, context menu, explicit download requests).
+// When the app is off the extension must stay completely out of the
+// way: no cancelling, no forwarding, no UI -- the browser downloads
+// on its own exactly as if the extension were not installed.
+let appRunningCache = { value: null, at: 0 };
+let appRunningPromise = null;
+async function isAppRunning(force) {
+  const now = Date.now();
+  if (!force && appRunningCache.value !== null && now - appRunningCache.at < 3000) {
+    return appRunningCache.value;
+  }
+  if (appRunningPromise) return appRunningPromise;
+  appRunningPromise = (async () => {
+    let value = false;
+    try {
+      const res = await fetch(`${BRIDGE_URL}/ping`, { method: "GET", signal: AbortSignal.timeout(1000) });
+      value = res.ok;
+    } catch (e) {
+      value = false;
+    }
+    appRunningCache = { value, at: Date.now() };
+    return value;
+  })();
   try {
-    const res = await fetch(`${BRIDGE_URL}/ping`, { method: "GET", signal: AbortSignal.timeout(1000) });
-    return res.ok;
-  } catch (e) {
-    return false;
+    return await appRunningPromise;
+  } finally {
+    appRunningPromise = null;
   }
 }
 
@@ -373,18 +405,19 @@ async function handleDownloadIntercept(item) {
   if (recentDownloads.has(targetUrl) && (now - recentDownloads.get(targetUrl) < 5000)) {
     return;
   }
+
+  // Desktop app off: do not touch the download at all. Chrome keeps
+  // downloading exactly as if the extension were not installed.
+  const running = await isAppRunning(true);
+  if (!running) {
+    console.log("[EasyDownload] Desktop app not running, ignoring download.");
+    return;
+  }
   recentDownloads.set(targetUrl, now);
   if (recentDownloads.size > 100) {
     for (const [k, v] of recentDownloads) {
       if (now - v > 30000) recentDownloads.delete(k);
     }
-  }
-
-  // Check if EasyDownload desktop app is running
-  const running = await isAppRunning();
-  if (!running) {
-    console.log("[EasyDownload] Desktop app not running, allowing Chrome download.");
-    return;
   }
 
   // Cancel Chrome's slow single-thread download
@@ -504,18 +537,29 @@ async function handleDownloadIntercept(item) {
       payload.group = filecryptState.group;
     }
 
-    await fetch(`${BRIDGE_URL}/download`, {
+    const fwdRes = await fetch(`${BRIDGE_URL}/download`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
+    if (!fwdRes.ok) throw new Error("bridge HTTP " + fwdRes.status);
     console.log("[EasyDownload] Download forwarded successfully:", payload.url, "Filename:", payload.filename);
     if (isFilecryptDownload) {
       // Resolved one filecrypt link: close its tab and open the next link.
       filecryptAdvance();
     }
   } catch (err) {
-    console.error("[EasyDownload] Forward failed:", err);
+    // The app vanished between the ping and the forward, after Chrome's
+    // download was already cancelled. Hand the file back to Chrome so
+    // the browser finishes it instead of losing the download. The
+    // refreshed dedup stamp keeps this restart from being re-intercepted.
+    console.error("[EasyDownload] Forward failed, returning download to Chrome:", err);
+    recentDownloads.set(targetUrl, Date.now());
+    try {
+      await chrome.downloads.download({ url: targetUrl });
+    } catch (e) {
+      console.warn("[EasyDownload] Chrome fallback download failed:", e);
+    }
   }
 }
 
@@ -822,6 +866,7 @@ chrome.webRequest.onResponseStarted.addListener(
 
     const settings = await chrome.storage.local.get(["videoSnifferEnabled"]);
     if (settings.videoSnifferEnabled === false) return;
+    if (!(await isAppRunning())) return;
 
     const url = details.url.toLowerCase();
 
@@ -1068,6 +1113,12 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     const targetUrl = EasyDownloadUrl.normalizeDownloadUrl(info.srcUrl || info.linkUrl, tab ? tab.url : "");
     if (!targetUrl) return;
 
+    if (!(await isAppRunning(true))) {
+      // App off: stay out of the way, let Chrome download it directly.
+      try { await chrome.downloads.download({ url: targetUrl }); } catch (e) {}
+      return;
+    }
+
     let cookiesStr = "";
     try {
       const isYouTube = targetUrl.includes("youtube.com") || targetUrl.includes("youtu.be");
@@ -1080,7 +1131,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     } catch (e) {}
 
     try {
-      await fetch(`${BRIDGE_URL}/download`, {
+      const cmRes = await fetch(`${BRIDGE_URL}/download`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1094,8 +1145,10 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
           isVideo: info.mediaType === "video"
         })
       });
+      if (!cmRes.ok) throw new Error("bridge HTTP " + cmRes.status);
     } catch (e) {
-      console.error("[EasyDownload] Context menu download error:", e);
+      console.error("[EasyDownload] Context menu download error, falling back to Chrome:", e);
+      try { await chrome.downloads.download({ url: targetUrl }); } catch (e2) {}
     }
   }
 });
@@ -1116,6 +1169,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({ videos: list });
     return true;
   } else if (msg.action === "videoDetected") {
+    if (appRunningCache.value === false && Date.now() - appRunningCache.at < 3000) {
+      sendResponse({ success: false, appOff: true });
+      return true;
+    }
     if (msg.stream && msg.stream.url) {
       if (!tabVideos.has(currentTabId)) tabVideos.set(currentTabId, []);
       const list = tabVideos.get(currentTabId);
@@ -1199,6 +1256,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   } else if (msg.action === "downloadVideo") {
     (async () => {
+      if (!(await isAppRunning(true))) {
+        sendResponse({ success: false, appOff: true });
+        return;
+      }
       let videoUrl = cleanYouTubeUrl(msg.videoUrl || "");
       let pageUrl = cleanYouTubeUrl(msg.pageUrl || (sender && sender.tab ? sender.tab.url : ""));
 
@@ -1349,6 +1410,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true; // Keep message channel open for async response
   } else if (msg.action === "downloadUrl") {
     (async () => {
+      if (!(await isAppRunning(true))) {
+        sendResponse({ success: false, appOff: true });
+        return;
+      }
       let url = cleanYouTubeUrl(EasyDownloadUrl.normalizeDownloadUrl(msg.url || "", msg.referer || (sender && sender.tab ? sender.tab.url : "")));
       let originalUrl = cleanYouTubeUrl(EasyDownloadUrl.normalizeDownloadUrl(msg.originalUrl || url, msg.referer || (sender && sender.tab ? sender.tab.url : "")));
       let cookiesStr = msg.cookies || "";
@@ -1369,7 +1434,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           userAgent: navigator.userAgent,
           isVideo: !!msg.isVideo
         })
-      }).then(res => res.json()).then(data => {
+      }).then(res => {
+        if (!res.ok) throw new Error("bridge HTTP " + res.status);
+        return res.json();
+      }).then(data => {
         sendResponse({ success: true, data });
       }).catch(err => {
         sendResponse({ success: false, error: err.toString() });
@@ -1377,6 +1445,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     })();
     return true;
   } else if (msg.action === "bridgeLog" && msg.msg) {
+    if (appRunningCache.value === false) {
+      sendResponse({ ok: false, appOff: true });
+      return true;
+    }
     fetch(`${BRIDGE_URL}/bridge-log`, {
       method: "POST",
       headers: { "Content-Type": "text/plain; charset=utf-8" },
@@ -1386,6 +1458,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   } else if (msg.action === "relayHlsSegment" && msg.videoUrl && msg.b64) {
     (async () => {
+      if (!(await isAppRunning())) {
+        sendResponse({ ok: false, appOff: true });
+        return;
+      }
       try {
         const binStr = atob(msg.b64);
         const bytes = new Uint8Array(binStr.length);
@@ -1413,8 +1489,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   } else if (msg.action === "filecrypt-container") {
     // From content.js on a filecrypt.cc/Container/ page.
     if (msg.containerId && Array.isArray(msg.links) && msg.links.length > 0) {
-      filecryptStart(msg.containerId, msg.links);
-      sendResponse({ success: true, count: msg.links.length });
+      filecryptStart(msg.containerId, msg.links).then(started => {
+        sendResponse(started
+          ? { success: true, count: msg.links.length }
+          : { success: false, appOff: true });
+      });
     } else {
       sendResponse({ success: false, error: "no links" });
     }
@@ -1425,6 +1504,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // Toolbar icon click: directly download the video detected in the active tab
 chrome.action.onClicked.addListener(async (tab) => {
   if (!tab || !tab.id) return;
+  if (!(await isAppRunning(true))) return;
   const list = tabVideos.get(tab.id) || [];
   if (list.length > 0) {
     const stream = list[list.length - 1];
