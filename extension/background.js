@@ -1,3 +1,5 @@
+importScripts("url-utils.js");
+
 const BRIDGE_URL = "http://127.0.0.1:18989";
 const tabVideos = new Map(); // tabId -> Array of detected videos
 const recentDownloads = new Map(); // url -> timestamp
@@ -343,7 +345,7 @@ async function handleDownloadIntercept(item) {
   if (item.byExtensionId) return;
 
   // Only handle http / https
-  const targetUrl = cleanYouTubeUrl(item.finalUrl || item.url);
+  const targetUrl = cleanYouTubeUrl(EasyDownloadUrl.normalizeDownloadUrl(item.finalUrl || item.url, item.referrer || ""));
   if (!targetUrl || (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://"))) {
     return;
   }
@@ -429,7 +431,16 @@ async function handleDownloadIntercept(item) {
   try {
     const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (activeTab && activeTab.url && /^https?:\/\//i.test(activeTab.url)) {
-      pageUrl = cleanYouTubeUrl(activeTab.url);
+      // If the active tab itself sits on the download URL (e.g. a fallback
+      // page served for the file path), it is not the originating page;
+      // keeping it as pageUrl makes relative links accumulate segments.
+      let tabIsDownloadUrl = false;
+      try {
+        tabIsDownloadUrl = new URL(activeTab.url).pathname === new URL(targetUrl).pathname;
+      } catch (e) {}
+      if (!tabIsDownloadUrl) {
+        pageUrl = cleanYouTubeUrl(activeTab.url);
+      }
     }
   } catch (e) {}
   if (!pageUrl && item.referrer && /^https?:\/\//i.test(item.referrer)) {
@@ -478,7 +489,7 @@ async function handleDownloadIntercept(item) {
 
   // Forward to EasyDownload desktop core
   try {
-    const origUrl = item.url || item.referrer || targetUrl;
+    const origUrl = EasyDownloadUrl.normalizeDownloadUrl(item.url || item.referrer || targetUrl, item.referrer || "");
     const payload = {
       url: targetUrl,
       originalUrl: origUrl,
@@ -1054,7 +1065,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // Context Menu Action
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === "easydownload-link") {
-    const targetUrl = info.srcUrl || info.linkUrl;
+    const targetUrl = EasyDownloadUrl.normalizeDownloadUrl(info.srcUrl || info.linkUrl, tab ? tab.url : "");
     if (!targetUrl) return;
 
     let cookiesStr = "";
@@ -1338,8 +1349,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true; // Keep message channel open for async response
   } else if (msg.action === "downloadUrl") {
     (async () => {
-      let url = cleanYouTubeUrl(msg.url || "");
-      let originalUrl = cleanYouTubeUrl(msg.originalUrl || url);
+      let url = cleanYouTubeUrl(EasyDownloadUrl.normalizeDownloadUrl(msg.url || "", msg.referer || (sender && sender.tab ? sender.tab.url : "")));
+      let originalUrl = cleanYouTubeUrl(EasyDownloadUrl.normalizeDownloadUrl(msg.originalUrl || url, msg.referer || (sender && sender.tab ? sender.tab.url : "")));
       let cookiesStr = msg.cookies || "";
       const isYouTube = (url && (url.includes("youtube.com") || url.includes("youtu.be")));
       if (!cookiesStr && isYouTube) {

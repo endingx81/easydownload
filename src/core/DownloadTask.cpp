@@ -1279,7 +1279,12 @@ void DownloadTask::WorkerLoopOnce() {
                     // Human-help: open the blocked page in the browser so the user can
                     // complete the check, then send it back via the Chrome extension (cookies).
                     {
-                        HINSTANCE hInst = ShellExecuteW(NULL, L"open", m_url.c_str(), NULL, NULL, SW_SHOWNORMAL);
+                        // Open the originating page, not the file URL: some servers
+                        // serve an HTML fallback at the file path, and clicking a
+                        // relative download link there accumulates path segments
+                        // (/downloads/downloads/.../file) on every retry.
+                        std::wstring humanHelpUrl = !m_pageUrl.empty() ? m_pageUrl : (!m_referer.empty() ? m_referer : m_url);
+                        HINSTANCE hInst = ShellExecuteW(NULL, L"open", humanHelpUrl.c_str(), NULL, NULL, SW_SHOWNORMAL);
                         if ((INT_PTR)hInst <= 32) {
                             DebugLogTask(L"Cloudflare-BLOCKED browser-open-FAILED", m_url);
                         }
@@ -1475,7 +1480,12 @@ void DownloadTask::WorkerLoopOnce() {
         DebugLogTask(L"Cloudflare-BLOCKED multi-part", m_url);
         // Human-help: open the blocked page in the browser so the user can complete the check.
         {
-            HINSTANCE hInst = ShellExecuteW(NULL, L"open", m_url.c_str(), NULL, NULL, SW_SHOWNORMAL);
+            // Open the originating page, not the file URL: some servers
+                        // serve an HTML fallback at the file path, and clicking a
+                        // relative download link there accumulates path segments
+                        // (/downloads/downloads/.../file) on every retry.
+                        std::wstring humanHelpUrl = !m_pageUrl.empty() ? m_pageUrl : (!m_referer.empty() ? m_referer : m_url);
+                        HINSTANCE hInst = ShellExecuteW(NULL, L"open", humanHelpUrl.c_str(), NULL, NULL, SW_SHOWNORMAL);
             if ((INT_PTR)hInst <= 32) {
                 DebugLogTask(L"Cloudflare-BLOCKED browser-open-FAILED", m_url);
             }

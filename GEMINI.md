@@ -1519,3 +1519,19 @@ AI 에이전트(당신)가 개발 중 **실제로 저질렀던 치명적인 실�
 - 배포: dist Setup.exe 28,331,341 / Setup.zip 28,067,062
   (2개만, bin\Release 입력, `-Register` 없음). programs 배포는
   별도 순차 처리. 설치는 사용자 몫.
+
+### v1.8.61/확장 1.7.29 상대 URL 다운로드 경로 누적 수정 (2027-01-01)
+- 증상: ai-open.kr/programs의 상대 href(downloads/File.exe) 클릭 시
+  URL이 /programs/downloads/downloads/.../File.exe로 누적돼 실패.
+  서버가 파일 경로에 HTML 폴백을 주는 경우, HTML 가드가 파일 URL을
+  브라우저로 열어 상대 링크를 다시 클릭하면 한 단계씩 더 쌓였다.
+- 수정: 확장 background.js가 모든 다운로드 URL을 url-utils.js의
+  normalizeDownloadUrl(new URL 표준 해석 + 연속 중복 경로 세그먼트
+  축소)로 정규화한다(인터셉트/컨텍스트 메뉴/downloadUrl 메시지).
+  활성 탭이 다운로드 URL 자체면 pageUrl로 쓰지 않는다.
+  앱 HTML 가드는 파일 URL 대신 원래 페이지(pageUrl/referer)를 연다.
+- 검증: tests/extension_url.test.js 상대/절대/완전 URL, 누적 복구,
+  쿼리/해시 케이스 통과. node --check 통과. MSBuild Release/x64
+  오류 0/경고 0, exe 1,127,424 bytes v1.8.61.0, 확장 1.7.29 동봉
+  (url-utils.js 포함 확인). Setup 28,347,148 / Setup.zip 28,082,377,
+  programs 수동 배포·라이브 해시 확인. 설치·실기 확인은 사용자 몫.
