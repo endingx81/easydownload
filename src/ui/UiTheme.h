@@ -1030,23 +1030,27 @@ namespace UiTheme
         {
             COLORREF fill = enabled ? kPrimary : kDisabledText;
             FillColor(dc, boxRc, fill);
-            HPEN pen = CreatePen(PS_SOLID, 2, kBackground);
-            HPEN oldPen = static_cast<HPEN>(SelectObject(dc, pen));
-            if (state == BST_CHECKED)
+            // Check mark: Windows glyph (Segoe MDL2 Assets
+            // CheckMark U+E73E), not a hand-drawn polyline.
+            HFONT glyphFont = CreateFontW(-box, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                          DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                          CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                          DEFAULT_PITCH | FF_DONTCARE,
+                                          L"Segoe MDL2 Assets");
+            if (glyphFont)
             {
-                POINT pts[3] = { { boxRc.left + box / 5, boxRc.top + box / 2 },
-                                 { boxRc.left + box * 2 / 5, boxRc.bottom - box / 4 },
-                                 { boxRc.right - box / 5, boxRc.top + box / 4 } };
-                Polyline(dc, pts, 3);
+                HGDIOBJ oldFont = SelectObject(dc, glyphFont);
+                int oldBk = SetBkMode(dc, TRANSPARENT);
+                COLORREF oldColor = SetTextColor(dc, kBackground);
+                const wchar_t* glyph = state == BST_CHECKED ? L"\uE73E" : L"\uE73C";
+                RECT glyphRc = boxRc;
+                DrawTextW(dc, glyph, 1, &glyphRc,
+                          DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                SetTextColor(dc, oldColor);
+                SetBkMode(dc, oldBk);
+                SelectObject(dc, oldFont);
+                DeleteObject(glyphFont);
             }
-            else
-            {
-                POINT pts[2] = { { boxRc.left + box / 4, (boxRc.top + boxRc.bottom) / 2 },
-                                 { boxRc.right - box / 4, (boxRc.top + boxRc.bottom) / 2 } };
-                Polyline(dc, pts, 2);
-            }
-            SelectObject(dc, oldPen);
-            DeleteObject(pen);
         }
         else
         {

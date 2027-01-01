@@ -1634,3 +1634,19 @@ AI 에이전트(당신)가 개발 중 **실제로 저질렀던 치명적인 실�
   전송 실패 시 브라우저 복원/컨텍스트 메뉴/메시지/filecrypt) 통과.
 - 빌드: MSBuild Release/x64 오류 0, exe 1,150,976 bytes v1.8.65.
   Setup 28,467,679 / Setup.zip 28,199,784 (dist 2개만).
+
+### v1.8.66/확장 1.7.31 체크박스 체크 글리프 교체 (2027-01-01)
+- 체크 모양을 손으로 그린 흰 선(Polyline)으로 그리지 말 것. 파란 채움은
+  유지하고 Segoe MDL2 Assets CheckMark(U+E73E, 중간 상태는 U+E73C)를
+  흰색·박스 중앙·CLEARTYPE으로 그린다. 구현은 src/ui/UiTheme.h
+  PaintCheck. 라디오 네모 점은 그대로 둔다.
+- 앱 UI만 변경, 브라우저 확장 코드 무변경(`git diff -- extension` 출력
+  없음, 확장 1.7.31 유지). 버전 1.8.65 -> 1.8.66 (rc/resource.h).
+- 검증: MSBuild Release/x64 오류 0, exe 1,150,976 bytes v1.8.66.0.
+  격리 테스트 복사본(D:\tmp\ed1866, 뮤텍스/config.tst/tasks.tst/
+  포트 18999 격리, 사용자 인스턴스 무접촉) 실행 + 실제 다이얼로그
+  템플릿 하네스 설정 탭 캡처·확대본으로 글리프 모양 직접 확인.
+- 배포: Setup 28,465,802 / Setup.zip 28,198,420 (dist 2개만,
+  -Register 없음). programs 병합 배포(EasyDownload 항목만, 구
+  v1.8.65 서버 파일 삭제, 수동 파일 보존, 라이브 200·크기·해시 확인).
+  설치·실기 확인은 사용자 몫.
