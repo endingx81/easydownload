@@ -33,7 +33,7 @@ bool SegmentBar::Register() {
 HWND SegmentBar::Create(HWND hParent, int x, int y, int width, int height, UINT id) {
     Register();
     return CreateWindowExW(
-        WS_EX_STATICEDGE,
+        0, // no sunken edge: square light border is painted (v1.46)
         SEGMENTBAR_CLASS,
         L"",
         WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
@@ -131,7 +131,7 @@ void SegmentBar::Paint(HWND hWnd, HDC hdc) {
     HBITMAP memBmp = CreateCompatibleBitmap(hdc, width, height);
     HBITMAP oldBmp = (HBITMAP)SelectObject(memDC, memBmp);
 
-    // Light background (was dark navy; structure/painting unchanged)
+    // White background (clearMax v1.46; structure/painting unchanged)
     HBRUSH bgBrush = CreateSolidBrush(UiTheme::kBackground);
     FillRect(memDC, &rc, bgBrush);
     DeleteObject(bgBrush);
@@ -166,7 +166,7 @@ void SegmentBar::Paint(HWND hWnd, HDC hdc) {
         int innerW = width - 4;
         int innerH = height - 4;
 
-        HBRUSH emptyBrush = CreateSolidBrush(UiTheme::kSplitterGray);
+        HBRUSH emptyBrush = CreateSolidBrush(UiTheme::kLightGray); // #F4F5F7 empty chunk
         HBRUSH activeBrush = CreateSolidBrush(UiTheme::kPrimary);
         HBRUSH doneBrush = CreateSolidBrush(RGB(16, 185, 129));     // Vibrant Emerald Green
         HPEN dividerPen = CreatePen(PS_SOLID, 1, UiTheme::kBackground);

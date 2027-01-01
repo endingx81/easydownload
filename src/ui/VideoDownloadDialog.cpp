@@ -123,10 +123,7 @@ INT_PTR CALLBACK VideoDownloadDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM wP
 
         HWND hList = GetDlgItem(hDlg, IDC_LST_STREAMS);
         ListView_SetExtendedListViewStyle(hList, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
-        ListView_SetBkColor(hList, UiTheme::kBackground);
-        ListView_SetTextBkColor(hList, UiTheme::kBackground);
-        ListView_SetTextColor(hList, UiTheme::kText);
-        UiTheme::StyleListHeader(hList); // header row light gray
+        UiTheme::StyleControl(hList); // white list, #F4F5F7 header/scroll
 
         LVCOLUMNW col = { 0 };
         col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
@@ -184,7 +181,7 @@ INT_PTR CALLBACK VideoDownloadDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM wP
     case WM_CTLCOLORBTN:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-        return UiTheme::HandleCtlColor(uMsg, wParam);
+        return UiTheme::HandleCtlColor(uMsg, wParam, lParam);
     case WM_DRAWITEM:
         return UiTheme::HandleDrawItem(lParam);
     case WM_APP + 101: {

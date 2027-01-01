@@ -55,8 +55,15 @@ static void SwitchSettingsTab(HWND hDlg, int tabIndex) {
     setGroupVisibility(s_tab2Controls, _countof(s_tab2Controls), (tabIndex == 2) ? SW_SHOW : SW_HIDE);
     setGroupVisibility(s_tab3Controls, _countof(s_tab3Controls), (tabIndex == 3) ? SW_SHOW : SW_HIDE);
 
-    InvalidateRect(hDlg, NULL, TRUE);
-    UpdateWindow(hDlg);
+    // Synchronous repaint of the dialog and every child, so the new
+    // tab page is fully painted (no clipped/missing text) by the
+    // time the click returns. UpdateWindow alone only painted the
+    // dialog background and left children to paint later, which the
+    // white dialog erase could cover in the meantime (v1.8.63
+    // capture: note text and bottom buttons missing right after a
+    // tab click).
+    RedrawWindow(hDlg, NULL, NULL,
+                 RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 
 static void SaveCurrentCategoryFields(HWND hDlg) {
@@ -104,22 +111,19 @@ INT_PTR CALLBACK SettingsDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM wParam,
     case WM_INITDIALOG: {
         auto& s = Settings::Instance();
 
-        // Keep the tab-page theme texture background as before; only
-        // the push buttons are restyled (blue primary = IDOK, the
-        // original default button). Buttons on the tab page draw the
-        // page background at their rounded corners.
-        EnableThemeDialogTexture(hDlg, ETDT_ENABLETAB);
+        // clearMax v1.46: white dialog, square white cards for the
+        // group boxes, bold selected tab with "|" separators, blue
+        // checkboxes, white square inputs/combos. The old tab-page
+        // theme texture is gone; layout/IDs/clicks are unchanged and
+        // IDOK stays the blue primary/default button.
         UiTheme::ApplyDialogTheme(hDlg, IDOK);
         UiTheme::FitEditHeightToFont(GetDlgItem(hDlg, IDC_EDT_DEFAULT_DIR));
         UiTheme::FitEditHeightToFont(GetDlgItem(hDlg, IDC_EDT_CATEGORY_EXTS));
         UiTheme::FitEditHeightToFont(GetDlgItem(hDlg, IDC_EDT_CATEGORY_DIR));
         UiTheme::FitEditHeightToFont(GetDlgItem(hDlg, IDC_EDT_INITIAL_PARTS));
         UiTheme::FitEditHeightToFont(GetDlgItem(hDlg, IDC_EDT_MAX_PARTS));
-        // Combo boxes light gray (closed field + dropdown); see
-        // UiTheme::StyleComboBox for why the theme is off per combo.
-        UiTheme::StyleComboBox(GetDlgItem(hDlg, IDC_CMB_CATEGORY));
-        UiTheme::StyleComboBox(GetDlgItem(hDlg, IDC_CMB_INTERNET_SPEED));
-        UiTheme::StyleComboBox(GetDlgItem(hDlg, IDC_CMB_DPI_MODE));
+        // Combo boxes are styled by ApplyDialogTheme above (white
+        // square closed field, #F4F5F7 chevron area, white dropdown).
 
         // 1. Initialize Tabs (Tab 1 is Category Folders)
         HWND hTab = GetDlgItem(hDlg, IDC_TAB_SETTINGS);
@@ -192,18 +196,14 @@ INT_PTR CALLBACK SettingsDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM wParam,
 
         return TRUE;
     }
-    // EnableThemeDialogTexture (above) + transparent statics over the
-    // tab-page texture, unchanged. A WM_ERASEBKGND/WM_CTLCOLORDLG
-    // white override here would break the texture and leave
-    // COLOR_BTNFACE patches behind themed checkboxes.
-    case WM_CTLCOLORSTATIC: {
-        HDC hdcStatic = (HDC)wParam;
-        SetBkMode(hdcStatic, TRANSPARENT);
-        return (INT_PTR)GetStockObject(NULL_BRUSH);
-    }
+    case WM_ERASEBKGND:
+        return UiTheme::EraseWhite(hDlg, (HDC)wParam);
+    case WM_CTLCOLORDLG:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-        return UiTheme::HandleEditComboCtlColor(uMsg, wParam, lParam);
+        return UiTheme::HandleCtlColor(uMsg, wParam, lParam);
     case WM_DRAWITEM:
         return UiTheme::HandleDrawItem(lParam);
     case WM_NOTIFY: {

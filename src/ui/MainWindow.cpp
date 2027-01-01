@@ -117,6 +117,7 @@ bool MainWindow::Create() {
     );
 
     if (!m_hWnd) return false;
+    UiTheme::StyleWindowCorners(m_hWnd); // square corners (v1.46)
 
     // High-DPI
     typedef UINT(WINAPI* PFN_GetDpiForWindow)(HWND);
@@ -297,10 +298,7 @@ void MainWindow::InitControls() {
         m_hWnd, (HMENU)200, hInst, NULL
     );
     ListView_SetExtendedListViewStyle(m_hListView, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
-    ListView_SetBkColor(m_hListView, UiTheme::kBackground);
-    ListView_SetTextBkColor(m_hListView, UiTheme::kBackground);
-    ListView_SetTextColor(m_hListView, UiTheme::kText);
-    UiTheme::StyleListHeader(m_hListView); // header row light gray
+    UiTheme::StyleControl(m_hListView); // white list, #F4F5F7 header/scroll
     SetWindowSubclass(m_hListView, ListViewDragProc, 1, 0);
     SendMessage(m_hListView, WM_SETFONT, (WPARAM)m_hFont, TRUE);
 
@@ -339,7 +337,7 @@ void MainWindow::InitControls() {
         m_hWnd, (HMENU)400, hInst, NULL
     );
     SendMessage(m_hStatusBar, WM_SETFONT, (WPARAM)m_hFont, TRUE);
-    SendMessage(m_hStatusBar, SB_SETBKCOLOR, 0, (LPARAM)UiTheme::kLightGray);
+    UiTheme::StyleControl(m_hStatusBar); // #F4F5F7 status bar, painted directly
 
     int parts[] = { 260, 440, 680, -1 };
     SendMessage(m_hStatusBar, SB_SETPARTS, 4, (LPARAM)parts);
@@ -629,7 +627,7 @@ INT_PTR CALLBACK ResumeChoiceProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lP
     case WM_CTLCOLORBTN:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-        return UiTheme::HandleCtlColor(uMsg, wParam);
+        return UiTheme::HandleCtlColor(uMsg, wParam, lParam);
     case WM_DRAWITEM:
         return UiTheme::HandleDrawItem(lParam);
     case WM_COMMAND: {
@@ -1130,7 +1128,7 @@ LRESULT MainWindow::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
     case WM_CTLCOLORBTN:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-        return UiTheme::HandleCtlColor(uMsg, wParam);
+        return UiTheme::HandleCtlColor(uMsg, wParam, lParam);
     case WM_EXT_DOWNLOAD: {
         auto req = (DownloadRequest*)wParam;
         if (req) {

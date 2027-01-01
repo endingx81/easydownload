@@ -100,12 +100,8 @@ INT_PTR CALLBACK DownloadProgressDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM
         // Initialize Progress Bar
         HWND hPrg = GetDlgItem(hDlg, IDC_PRG_PROGRESS);
         pState->hProgressBar = hPrg;
-        // The themed progress bar ignores PBM_SETBARCOLOR (it stayed
-        // green); without the theme the blue/light-gray colors apply
-        // and PBS_SMOOTH keeps the smooth fill.
-        SetWindowTheme(hPrg, L"", L"");
-        SendMessage(hPrg, PBM_SETBARCOLOR, 0, (LPARAM)UiTheme::kPrimary);
-        SendMessage(hPrg, PBM_SETBKCOLOR, 0, (LPARAM)UiTheme::kLightGray);
+        // Square #F4F5F7 track + blue fill: painted by UiTheme
+        // (ApplyDialogTheme below subclasses the progress bar).
         SendMessage(hPrg, PBM_SETRANGE32, 0, 1000);
         SendMessage(hPrg, PBM_SETPOS, 0, 0);
 
@@ -168,7 +164,7 @@ INT_PTR CALLBACK DownloadProgressDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM
     case WM_CTLCOLORBTN:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-        return UiTheme::HandleCtlColor(uMsg, wParam);
+        return UiTheme::HandleCtlColor(uMsg, wParam, lParam);
     case WM_DRAWITEM:
         return UiTheme::HandleDrawItem(lParam);
     case WM_TIMER: {

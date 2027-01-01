@@ -108,7 +108,7 @@ INT_PTR CALLBACK DownloadInfoDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM wPa
     case WM_CTLCOLORBTN:
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-        return UiTheme::HandleCtlColor(uMsg, wParam);
+        return UiTheme::HandleCtlColor(uMsg, wParam, lParam);
     case WM_DRAWITEM:
         return UiTheme::HandleDrawItem(lParam);
     case WM_COMMAND: {
