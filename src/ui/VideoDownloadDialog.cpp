@@ -1,4 +1,5 @@
 #include "VideoDownloadDialog.h"
+#include "UiTheme.h"
 #include "FormatUtils.h"
 #include "../resource.h"
 #include "../core/HlsDownloader.h"
@@ -122,6 +123,10 @@ INT_PTR CALLBACK VideoDownloadDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM wP
 
         HWND hList = GetDlgItem(hDlg, IDC_LST_STREAMS);
         ListView_SetExtendedListViewStyle(hList, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
+        ListView_SetBkColor(hList, UiTheme::kBackground);
+        ListView_SetTextBkColor(hList, UiTheme::kBackground);
+        ListView_SetTextColor(hList, UiTheme::kText);
+        UiTheme::StyleListHeader(hList); // header row light gray
 
         LVCOLUMNW col = { 0 };
         col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
@@ -162,11 +167,26 @@ INT_PTR CALLBACK VideoDownloadDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM wP
         std::wstring uniquePath = DownloadManager::Instance().GenerateUniqueSavePath(combined);
         SetDlgItemTextW(hDlg, IDC_EDT_VIDEO_SAVEPATH, uniquePath.c_str());
 
+        UiTheme::ApplyDialogTheme(hDlg, IDOK);
+        UiTheme::FitEditHeightToFont(GetDlgItem(hDlg, IDC_EDT_VIDEO_URL));
+        UiTheme::FitEditHeightToFont(GetDlgItem(hDlg, IDC_EDT_VIDEO_TITLE));
+        UiTheme::FitEditHeightToFont(GetDlgItem(hDlg, IDC_EDT_VIDEO_SAVEPATH));
+
         if (!ctx->initUrl.empty()) {
             AnalyzeStream(hDlg);
         }
         return TRUE;
     }
+    case WM_ERASEBKGND:
+        return UiTheme::EraseWhite(hDlg, (HDC)wParam);
+    case WM_CTLCOLORDLG:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX:
+        return UiTheme::HandleCtlColor(uMsg, wParam);
+    case WM_DRAWITEM:
+        return UiTheme::HandleDrawItem(lParam);
     case WM_APP + 101: {
         bool ok = (wParam != 0);
         EnableWindow(GetDlgItem(hDlg, IDC_BTN_ANALYZE), TRUE);

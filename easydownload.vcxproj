@@ -129,6 +129,7 @@ xcopy /Y /I /D "$(ProjectDir)tools\webview2\x64\WebView2Loader.dll" "$(OutDir)"<
     <ClInclude Include="src\ui\NewDownloadDialog.h" />
     <ClInclude Include="src\ui\SegmentBar.h" />
     <ClInclude Include="src\ui\SettingsDialog.h" />
+    <ClInclude Include="src\ui\UiTheme.h" />
     <ClInclude Include="src\ui\VideoDownloadDialog.h" />
   </ItemGroup>
   <ItemGroup>

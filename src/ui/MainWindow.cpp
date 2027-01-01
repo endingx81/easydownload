@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "UiTheme.h"
 #include "../../../common/AiOpenUpdater.h"
 #include "SegmentBar.h"
 #include "NewDownloadDialog.h"
@@ -94,7 +95,7 @@ bool MainWindow::Create() {
     wc.lpszClassName = MAIN_CLASS;
     wc.hIcon = LoadIconW(GetModuleHandle(NULL), MAKEINTRESOURCEW(IDI_APP_ICON));
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
-    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.hbrBackground = UiTheme::WhiteBrush();
     wc.lpszMenuName = MAKEINTRESOURCEW(IDR_MAIN_MENU);
 
     if (!RegisterClassExW(&wc)) return false;
@@ -107,7 +108,7 @@ bool MainWindow::Create() {
         WS_EX_WINDOWEDGE,
         MAIN_CLASS,
         L"EasyDownload",
-        WS_OVERLAPPEDWINDOW,
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         CW_USEDEFAULT, CW_USEDEFAULT,
         initW, initH,
         NULL, NULL,
@@ -251,20 +252,6 @@ LRESULT CALLBACK ListViewDragProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lP
     }
     return DefSubclassProc(hWnd, uMsg, wParam, lParam);
 }
-// Hover tracking for the owner-drawn command buttons.
-LRESULT CALLBACK ButtonHoverProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam,
-                                 UINT_PTR, DWORD_PTR) {
-    if (uMsg == WM_MOUSEMOVE && !GetWindowLongPtrW(hWnd, GWLP_USERDATA)) {
-        SetWindowLongPtrW(hWnd, GWLP_USERDATA, 1);
-        TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hWnd, 0 };
-        TrackMouseEvent(&tme);
-        InvalidateRect(hWnd, NULL, FALSE);
-    } else if (uMsg == WM_MOUSELEAVE) {
-        SetWindowLongPtrW(hWnd, GWLP_USERDATA, 0);
-        InvalidateRect(hWnd, NULL, FALSE);
-    }
-    return DefSubclassProc(hWnd, uMsg, wParam, lParam);
-}
 } // namespace
 
 void MainWindow::InitControls() {
@@ -295,7 +282,10 @@ void MainWindow::InitControls() {
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             0, 0, 10, 10, m_hWnd, (HMENU)(INT_PTR)def.id, hInst, NULL);
         SendMessage(hBtn, WM_SETFONT, (WPARAM)m_hFont, TRUE);
-        SetWindowSubclass(hBtn, ButtonHoverProc, 2, 0);
+        // Same rect/clicks; painting only. New download is the blue
+        // primary, delete actions keep their red danger text.
+        UiTheme::StyleButton(hBtn, def.id == ID_TASK_NEW, false,
+                             def.id == ID_TASK_DELETE || def.id == ID_TASK_DELETE_ALL);
         m_buttons.push_back(hBtn);
     }
 
@@ -307,6 +297,10 @@ void MainWindow::InitControls() {
         m_hWnd, (HMENU)200, hInst, NULL
     );
     ListView_SetExtendedListViewStyle(m_hListView, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
+    ListView_SetBkColor(m_hListView, UiTheme::kBackground);
+    ListView_SetTextBkColor(m_hListView, UiTheme::kBackground);
+    ListView_SetTextColor(m_hListView, UiTheme::kText);
+    UiTheme::StyleListHeader(m_hListView); // header row light gray
     SetWindowSubclass(m_hListView, ListViewDragProc, 1, 0);
     SendMessage(m_hListView, WM_SETFONT, (WPARAM)m_hFont, TRUE);
 
@@ -345,6 +339,7 @@ void MainWindow::InitControls() {
         m_hWnd, (HMENU)400, hInst, NULL
     );
     SendMessage(m_hStatusBar, WM_SETFONT, (WPARAM)m_hFont, TRUE);
+    SendMessage(m_hStatusBar, SB_SETBKCOLOR, 0, (LPARAM)UiTheme::kLightGray);
 
     int parts[] = { 260, 440, 680, -1 };
     SendMessage(m_hStatusBar, SB_SETPARTS, 4, (LPARAM)parts);
@@ -624,8 +619,19 @@ INT_PTR CALLBACK ResumeChoiceProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lP
     case WM_INITDIALOG: {
         const WCHAR* msg = (const WCHAR*)lParam;
         if (msg) SetDlgItemTextW(hDlg, IDC_LBL_RESUME_MSG, msg);
+        UiTheme::ApplyDialogTheme(hDlg, IDC_BTN_RESUME_CONTINUE);
         return TRUE;
     }
+    case WM_ERASEBKGND:
+        return UiTheme::EraseWhite(hDlg, (HDC)wParam);
+    case WM_CTLCOLORDLG:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX:
+        return UiTheme::HandleCtlColor(uMsg, wParam);
+    case WM_DRAWITEM:
+        return UiTheme::HandleDrawItem(lParam);
     case WM_COMMAND: {
         WORD id = LOWORD(wParam);
         if (id == IDC_BTN_RESUME_CONTINUE || id == IDC_BTN_RESUME_FRESH || id == IDCANCEL) {
@@ -986,40 +992,15 @@ LRESULT MainWindow::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
             SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
     }
+    case WM_ERASEBKGND: {
+        return UiTheme::EraseWhite(m_hWnd, (HDC)wParam);
+    }
     case WM_DRAWITEM: {
-        auto* dis = (DRAWITEMSTRUCT*)lParam;
-        if (dis->CtlType != ODT_BUTTON) break;
-        HDC hdc = dis->hDC;
-        RECT rc = dis->rcItem;
-        bool pressed = (dis->itemState & ODS_SELECTED) != 0;
-        bool hover = GetWindowLongPtrW(dis->hwndItem, GWLP_USERDATA) != 0;
-        bool danger = dis->CtlID == ID_TASK_DELETE || dis->CtlID == ID_TASK_DELETE_ALL;
-
-        HBRUSH bgBrush = CreateSolidBrush(GetSysColor(COLOR_BTNFACE));
-        FillRect(hdc, &rc, bgBrush);
-        DeleteObject(bgBrush);
-
-        COLORREF fill = pressed ? RGB(219, 234, 254) : hover ? RGB(229, 231, 235) : RGB(255, 255, 255);
-        COLORREF border = pressed ? RGB(59, 130, 246) : RGB(209, 213, 219);
-        HBRUSH fillBrush = CreateSolidBrush(fill);
-        HPEN borderPen = CreatePen(PS_SOLID, 1, border);
-        HGDIOBJ oldBrush = SelectObject(hdc, fillBrush);
-        HGDIOBJ oldPen = SelectObject(hdc, borderPen);
-        int radius = MulDiv(8, m_dpi, 96);
-        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
-        SelectObject(hdc, oldBrush);
-        SelectObject(hdc, oldPen);
-        DeleteObject(fillBrush);
-        DeleteObject(borderPen);
-
-        WCHAR label[64] = { 0 };
-        GetWindowTextW(dis->hwndItem, label, _countof(label));
-        SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, danger ? RGB(185, 28, 28) : RGB(17, 24, 39));
-        HFONT oldFont = (HFONT)SelectObject(hdc, m_hFont);
-        DrawTextW(hdc, label, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        SelectObject(hdc, oldFont);
-        return TRUE;
+        // Double-buffered themed button painting (UiTheme). The old
+        // handler filled the corners with COLOR_BTNFACE gray and drew
+        // directly without a memory DC.
+        if (UiTheme::HandleDrawItem(lParam)) return TRUE;
+        break;
     }
     case WM_TIMER: {
         if (wParam == ID_TIMER_UPDATE) {
@@ -1144,11 +1125,12 @@ LRESULT MainWindow::HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) {
         }
         break;
     }
-    case WM_CTLCOLORSTATIC: {
-        HDC hdc = (HDC)wParam;
-        SetBkMode(hdc, TRANSPARENT);
-        return (INT_PTR)GetSysColorBrush(COLOR_BTNFACE);
-    }
+    case WM_CTLCOLORDLG:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX:
+        return UiTheme::HandleCtlColor(uMsg, wParam);
     case WM_EXT_DOWNLOAD: {
         auto req = (DownloadRequest*)wParam;
         if (req) {

@@ -78,6 +78,9 @@
     <ClInclude Include="src\ui\SettingsDialog.h">
       <Filter>UI</Filter>
     </ClInclude>
+    <ClInclude Include="src\ui\UiTheme.h">
+      <Filter>UI</Filter>
+    </ClInclude>
     <ClInclude Include="src\ui\VideoDownloadDialog.h">
       <Filter>UI</Filter>
     </ClInclude>

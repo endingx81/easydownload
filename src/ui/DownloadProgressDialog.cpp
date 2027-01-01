@@ -1,4 +1,5 @@
 #include "DownloadProgressDialog.h"
+#include "UiTheme.h"
 #include "SegmentBar.h"
 #include "FormatUtils.h"
 #include "../resource.h"
@@ -99,6 +100,12 @@ INT_PTR CALLBACK DownloadProgressDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM
         // Initialize Progress Bar
         HWND hPrg = GetDlgItem(hDlg, IDC_PRG_PROGRESS);
         pState->hProgressBar = hPrg;
+        // The themed progress bar ignores PBM_SETBARCOLOR (it stayed
+        // green); without the theme the blue/light-gray colors apply
+        // and PBS_SMOOTH keeps the smooth fill.
+        SetWindowTheme(hPrg, L"", L"");
+        SendMessage(hPrg, PBM_SETBARCOLOR, 0, (LPARAM)UiTheme::kPrimary);
+        SendMessage(hPrg, PBM_SETBKCOLOR, 0, (LPARAM)UiTheme::kLightGray);
         SendMessage(hPrg, PBM_SETRANGE32, 0, 1000);
         SendMessage(hPrg, PBM_SETPOS, 0, 0);
 
@@ -144,11 +151,26 @@ INT_PTR CALLBACK DownloadProgressDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM
         GetWindowRect(hDlg, &rcDlg);
         pState->collapsedHeight = rcDlg.bottom - rcDlg.top;
 
+        // Primary = the original default button (닫기), so Enter
+        // behavior is unchanged. The log edit is multiline: its
+        // height/scroll are left exactly as they were.
+        UiTheme::ApplyDialogTheme(hDlg, IDC_BTN_PROG_CANCEL);
+
         // Update timer (100ms)
         SetTimer(hDlg, 1, 100, NULL);
         return TRUE;
     }
 
+    case WM_ERASEBKGND:
+        return UiTheme::EraseWhite(hDlg, (HDC)wParam);
+    case WM_CTLCOLORDLG:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX:
+        return UiTheme::HandleCtlColor(uMsg, wParam);
+    case WM_DRAWITEM:
+        return UiTheme::HandleDrawItem(lParam);
     case WM_TIMER: {
         if (wParam == 101) {
             KillTimer(hDlg, 101);

@@ -1,4 +1,5 @@
 #include "NewDownloadDialog.h"
+#include "UiTheme.h"
 #include "FormatUtils.h"
 #include "../resource.h"
 #include "../core/Settings.h"
@@ -165,11 +166,28 @@ INT_PTR CALLBACK NewDownloadDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM wPar
             }
         }
 
+        UiTheme::ApplyDialogTheme(hDlg, IDOK);
+        UiTheme::FitEditHeightToFont(GetDlgItem(hDlg, IDC_EDT_URL));
+        UiTheme::FitEditHeightToFont(GetDlgItem(hDlg, IDC_EDT_SAVE_PATH));
+        // IDC_EDT_PARTS keeps its height: the up-down buddy is aligned
+        // to the full edit height, shrinking only the edit would
+        // misalign the spinner.
+
         // Focus URL edit
         SetFocus(GetDlgItem(hDlg, IDC_EDT_URL));
         SendDlgItemMessage(hDlg, IDC_EDT_URL, EM_SETSEL, 0, -1);
         return FALSE;
     }
+    case WM_ERASEBKGND:
+        return UiTheme::EraseWhite(hDlg, (HDC)wParam);
+    case WM_CTLCOLORDLG:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX:
+        return UiTheme::HandleCtlColor(uMsg, wParam);
+    case WM_DRAWITEM:
+        return UiTheme::HandleDrawItem(lParam);
     case WM_COMMAND: {
         WORD id = LOWORD(wParam);
         WORD code = HIWORD(wParam);

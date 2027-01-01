@@ -1,4 +1,5 @@
 #include "DownloadInfoDialog.h"
+#include "UiTheme.h"
 #include "FormatUtils.h"
 #include "../resource.h"
 #include "../core/DownloadTask.h"
@@ -90,9 +91,26 @@ INT_PTR CALLBACK DownloadInfoDialog::DialogProc(HWND hDlg, UINT uMsg, WPARAM wPa
         SetDlgItemTextW(hDlg, IDC_LBL_INFO_CREATED, spTask->GetCreatedAt().c_str());
         SetDlgItemTextW(hDlg, IDC_LBL_INFO_COMPLETED, spTask->GetCompletedAt().empty() ? L"-" : spTask->GetCompletedAt().c_str());
 
+        // Primary = the original default button (닫기 / IDCANCEL).
+        UiTheme::ApplyDialogTheme(hDlg, IDCANCEL);
+        UiTheme::FitEditHeightToFont(GetDlgItem(hDlg, IDC_LBL_INFO_FILENAME));
+        UiTheme::FitEditHeightToFont(GetDlgItem(hDlg, IDC_EDT_INFO_SAVEPATH));
+        UiTheme::FitEditHeightToFont(GetDlgItem(hDlg, IDC_EDT_INFO_URL));
+        UiTheme::FitEditHeightToFont(GetDlgItem(hDlg, IDC_EDT_INFO_PAGE_URL));
+
         return TRUE;
     }
 
+    case WM_ERASEBKGND:
+        return UiTheme::EraseWhite(hDlg, (HDC)wParam);
+    case WM_CTLCOLORDLG:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX:
+        return UiTheme::HandleCtlColor(uMsg, wParam);
+    case WM_DRAWITEM:
+        return UiTheme::HandleDrawItem(lParam);
     case WM_COMMAND: {
         WORD id = LOWORD(wParam);
         auto pState = (InfoDialogState*)GetWindowLongPtrW(hDlg, GWLP_USERDATA);

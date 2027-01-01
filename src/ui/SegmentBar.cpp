@@ -1,4 +1,5 @@
 #include "SegmentBar.h"
+#include "UiTheme.h"
 #include <string>
 #include <chrono>
 #include <cstdio>
@@ -23,7 +24,7 @@ bool SegmentBar::Register() {
     wc.hInstance = GetModuleHandle(NULL);
     wc.lpszClassName = SEGMENTBAR_CLASS;
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
-    wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+    wc.hbrBackground = UiTheme::WhiteBrush();
     wc.style = CS_HREDRAW | CS_VREDRAW;
 
     return RegisterClassExW(&wc) != 0;
@@ -130,13 +131,13 @@ void SegmentBar::Paint(HWND hWnd, HDC hdc) {
     HBITMAP memBmp = CreateCompatibleBitmap(hdc, width, height);
     HBITMAP oldBmp = (HBITMAP)SelectObject(memDC, memBmp);
 
-    // Dark modern background
-    HBRUSH bgBrush = CreateSolidBrush(RGB(30, 32, 40));
+    // Light background (was dark navy; structure/painting unchanged)
+    HBRUSH bgBrush = CreateSolidBrush(UiTheme::kBackground);
     FillRect(memDC, &rc, bgBrush);
     DeleteObject(bgBrush);
 
     // Border
-    HPEN borderPen = CreatePen(PS_SOLID, 1, RGB(55, 65, 81));
+    HPEN borderPen = CreatePen(PS_SOLID, 1, UiTheme::kBorder);
     HPEN oldPen = (HPEN)SelectObject(memDC, borderPen);
     SelectObject(memDC, GetStockObject(NULL_BRUSH));
     Rectangle(memDC, 0, 0, width, height);
@@ -147,7 +148,7 @@ void SegmentBar::Paint(HWND hWnd, HDC hdc) {
     if (!data || data->chunks.empty()) {
         // Draw hint text
         SetBkMode(memDC, TRANSPARENT);
-        SetTextColor(memDC, RGB(156, 163, 175));
+        SetTextColor(memDC, UiTheme::kMutedText);
         HFONT hFont = CreateFontW(-11, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
             CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         HFONT oldFont = (HFONT)SelectObject(memDC, hFont);
@@ -165,10 +166,10 @@ void SegmentBar::Paint(HWND hWnd, HDC hdc) {
         int innerW = width - 4;
         int innerH = height - 4;
 
-        HBRUSH emptyBrush = CreateSolidBrush(RGB(45, 50, 62));
-        HBRUSH activeBrush = CreateSolidBrush(RGB(14, 165, 233));   // Vibrant Sky Blue
+        HBRUSH emptyBrush = CreateSolidBrush(UiTheme::kSplitterGray);
+        HBRUSH activeBrush = CreateSolidBrush(UiTheme::kPrimary);
         HBRUSH doneBrush = CreateSolidBrush(RGB(16, 185, 129));     // Vibrant Emerald Green
-        HPEN dividerPen = CreatePen(PS_SOLID, 1, RGB(30, 32, 40));
+        HPEN dividerPen = CreatePen(PS_SOLID, 1, UiTheme::kBackground);
 
         HFONT hNumFont = CreateFontW(-10, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
             CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
@@ -226,8 +227,9 @@ void SegmentBar::Paint(HWND hWnd, HDC hdc) {
                 bool done = cp.completed || progRatio >= 0.999;
                 double speed = (i < data->speedBps.size()) ? data->speedBps[i] : 0.0;
                 bool active = !done && speed > 0;
-                SetTextColor(memDC, (done || active || cp.downloadedBytes > 0)
-                    ? RGB(255, 255, 255) : RGB(148, 163, 184));
+                // Label is drawn twice below, clipped at the fill
+                // edge: white on the filled part, muted on the light
+                // empty part, so a half-filled chunk stays readable.
                 std::wstring line1 = std::to_wstring(i + 1);
                 std::wstring line2;
                 if (done) {
@@ -247,11 +249,32 @@ void SegmentBar::Paint(HWND hWnd, HDC hdc) {
                 }
                 int halfH = innerH / 2;
                 RECT numRc = { currentX, innerY, currentX + chunkW, innerY + halfH };
-                DrawTextW(memDC, line1.c_str(), -1, &numRc,
-                          DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 RECT spdRc = { currentX, innerY + halfH, currentX + chunkW, innerY + innerH };
-                DrawTextW(memDC, line2.c_str(), -1, &spdRc,
-                          DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                int fillW = done ? chunkW : (int)(progRatio * chunkW);
+                if (fillW < 0) fillW = 0;
+                if (fillW > chunkW) fillW = chunkW;
+                // Filled part: white text, clipped to the fill.
+                if (fillW > 0) {
+                    int saved = SaveDC(memDC);
+                    IntersectClipRect(memDC, currentX, innerY, currentX + fillW, innerY + innerH);
+                    SetTextColor(memDC, RGB(255, 255, 255));
+                    DrawTextW(memDC, line1.c_str(), -1, &numRc,
+                              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    DrawTextW(memDC, line2.c_str(), -1, &spdRc,
+                              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    RestoreDC(memDC, saved);
+                }
+                // Empty part: muted text, clipped to the remainder.
+                if (fillW < chunkW) {
+                    int saved = SaveDC(memDC);
+                    IntersectClipRect(memDC, currentX + fillW, innerY, currentX + chunkW, innerY + innerH);
+                    SetTextColor(memDC, UiTheme::kMutedText);
+                    DrawTextW(memDC, line1.c_str(), -1, &numRc,
+                              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    DrawTextW(memDC, line2.c_str(), -1, &spdRc,
+                              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    RestoreDC(memDC, saved);
+                }
             }
 
             currentX += chunkW;
