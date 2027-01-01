@@ -1799,6 +1799,13 @@
 
   // Update position of all buttons to stay visible near the video / iframe / audio
   function updatePositions() {
+    // Fullscreen: hide the floating buttons (and any open menu) so
+    // they don't sit over the video.
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      if (currentDropdown) closeDropdown();
+      for (const { buttonEl } of activeTargets) buttonEl.style.display = "none";
+      return;
+    }
     const hostRoot = getUiHostRoot();
     for (let i = activeTargets.length - 1; i >= 0; --i) {
       const { targetElement, buttonEl } = activeTargets[i];
