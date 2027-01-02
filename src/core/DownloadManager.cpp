@@ -484,6 +484,15 @@ void DownloadManager::LoadTasks() {
                 st = TaskStatus::Paused;
             }
             task->SetLoadedState(st);
+            // isHls is not persisted in tasks.dat; re-derive it so a loaded
+            // javideo/HLS task restarts on the HLS path, not as a plain file.
+            if (url.find(L"play.javideo.net/v/") != std::wstring::npos ||
+                url.find(L".m3u8") != std::wstring::npos ||
+                url.find(L"master.txt") != std::wstring::npos ||
+                url.find(L"index.txt") != std::wstring::npos ||
+                url.find(L"playlist.txt") != std::wstring::npos) {
+                task->SetIsHls(true);
+            }
 
             task->SetOnStatusChanged([this](DownloadTask*) {
                 CheckQueue();
@@ -591,6 +600,23 @@ std::shared_ptr<DownloadTask> DownloadManager::FindResumableTask(
         if ((!tOrig.empty() && (tOrig == reqOrig || tOrig == url)) ||
             (!tUrl.empty() && (tUrl == reqOrig || tUrl == url))) {
             if (!urlMatch) urlMatch = t;
+        }
+
+        // 3b. Same page + same file name (basename) in a different folder:
+        //     the extension request recomputes the target folder, which may
+        //     differ from where the paused task was saved; without this the
+        //     request misses the paused task and segments have no consumer.
+        if (!urlMatch && !savePath.empty() && !tSave.empty()) {
+            std::wstring tPage = t->GetPageUrl();
+            auto baseName = [](const std::wstring& p) {
+                size_t slash = p.find_last_of(L"\\/");
+                return slash == std::wstring::npos ? p : p.substr(slash + 1);
+            };
+            if (!tPage.empty() && !reqOrig.empty() && tPage == reqOrig &&
+                _wcsicmp(NormalizeSavePathForMatch(baseName(tSave)).c_str(),
+                         NormalizeSavePathForMatch(baseName(savePath)).c_str()) == 0) {
+                urlMatch = t;
+            }
         }
 
         // 4. Same page + same file name: HLS stream URLs rotate host/token on

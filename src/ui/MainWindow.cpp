@@ -64,7 +64,21 @@ static void ApplyNewSourceAndResumeTask(
     task->SetErrorMessage(L"");
     task->SaveResumeState();
     DownloadManager::Instance().SaveTasks();
-    task->Resume();
+    // A fresh download request for this task must actually start it.
+    // Resume() alone no-ops for Queued/Waiting/stale-active states, which
+    // left extension segments arriving with no consumer (progress stuck 0).
+    TaskStatus st = task->GetStatus();
+    task->AddLog(L"새 다운로드 요청으로 기존 작업 재개 (상태 " +
+                 std::to_wstring((int)st) + L")");
+    if (st == TaskStatus::Downloading || st == TaskStatus::Connecting) {
+        task->Start(); // no-op if a worker is really running; revives stale state
+    } else {
+        task->Resume();
+        if (task->GetStatus() != TaskStatus::Downloading &&
+            task->GetStatus() != TaskStatus::Connecting) {
+            task->Start();
+        }
+    }
 }
 
 MainWindow& MainWindow::Instance() {

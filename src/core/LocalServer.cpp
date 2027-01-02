@@ -6,6 +6,8 @@
 #include <vector>
 #include <iostream>
 #include <fstream>
+#include <map>
+#include <mutex>
 
 namespace EasyDownload {
 
@@ -327,11 +329,32 @@ void LocalServer::HandleClient(SOCKET clientSock) {
             int segIndex = -1;
             try { segIndex = std::stoi(idxA); } catch (...) {}
             if (!videoUrlA.empty() && segIndex >= 0 && !body.empty()) {
-                if (segIndex < 3) {
-                    DebugLogLocal("HLS-SEGMENT", "idx=" + std::to_string(segIndex) + " bytes=" + std::to_string(body.size()));
+                // Periodic receive count so a stalled bridge is diagnosable
+                // from the log (previously only idx<3 was logged).
+                static std::mutex segCountMutex;
+                static std::map<std::string, int> segCounts;
+                int recvCount = 0;
+                {
+                    std::lock_guard<std::mutex> lk(segCountMutex);
+                    recvCount = ++segCounts[videoUrlA];
+                }
+                if (segIndex < 3 || recvCount % 100 == 0) {
+                    DebugLogLocal("HLS-SEGMENT", "idx=" + std::to_string(segIndex) +
+                                  " bytes=" + std::to_string(body.size()) +
+                                  " recv=" + std::to_string(recvCount));
                 }
                 std::wstring videoUrlW(videoUrlA.begin(), videoUrlA.end());
-                HlsSegmentBridge::Instance().DepositSegment(videoUrlW, segIndex, body);
+                if (!HlsSegmentBridge::Instance().DepositSegment(videoUrlW, segIndex, body)) {
+                    // Buffer full and no consumer drained it: tell the
+                    // extension to retry instead of dropping the segment.
+                    DebugLogLocal("HLS-SEGMENT-FULL", "idx=" + std::to_string(segIndex) +
+                                  " recv=" + std::to_string(recvCount));
+                    std::string res503 = "HTTP/1.1 503 Service Unavailable\r\n" + corsHeaders +
+                                         "Content-Length: 0\r\n\r\n";
+                    send(clientSock, res503.data(), (int)res503.size(), 0);
+                    closesocket(clientSock);
+                    return;
+                }
             } else {
                 DebugLogLocal("HLS-SEGMENT-BAD", "idx=" + idxA + " bytes=" + std::to_string(body.size()));
             }

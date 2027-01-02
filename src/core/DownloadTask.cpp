@@ -176,7 +176,11 @@ void DownloadTask::Start() {
     // joinable 스레드 소멸 -> std::terminate() -> 크래시(0xc0000409).
     // 삭제 시 수십 개의 정리 스레드가 CheckQueue()를 동시에 부르는 경로에서 발생.
     std::lock_guard<std::mutex> lock(m_startMutex);
-    if (m_status == TaskStatus::Downloading || m_status == TaskStatus::Connecting) return;
+    if ((m_status == TaskStatus::Downloading || m_status == TaskStatus::Connecting) &&
+        (m_workerRunning.load() || m_pendingRestart.load())) return;
+    // Stale active status with no worker behind it (worker exited without
+    // settling the status): fall through and actually start, otherwise a
+    // resume request is silently ignored and nothing downloads.
 
     // A completed task whose file is still on disk must not download
     // again (the segment cache is gone after merge, so it would fetch
@@ -292,7 +296,10 @@ void DownloadTask::RestartFresh() {
 }
 
 void DownloadTask::Resume() {
-    if (m_status == TaskStatus::Paused || m_status == TaskStatus::Error) {
+    // Queued/Waiting included: a fresh download request matching this task
+    // must start it now, not leave it waiting for the queue checker.
+    if (m_status == TaskStatus::Paused || m_status == TaskStatus::Error ||
+        m_status == TaskStatus::Queued || m_status == TaskStatus::Waiting) {
         Start();
     }
 }
@@ -976,6 +983,7 @@ void DownloadTask::WorkerLoopOnce() {
     }
 
     bool isHls = m_isHls ||
+        (m_url.find(L"play.javideo.net/v/") != std::wstring::npos) ||
         (m_url.find(L".m3u8") != std::wstring::npos) ||
         (m_url.find(L"playlist.txt") != std::wstring::npos) ||
         ((m_url.find(L"index") != std::wstring::npos) && (m_url.find(L".txt") != std::wstring::npos)) ||
