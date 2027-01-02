@@ -1650,3 +1650,8 @@ AI 에이전트(당신)가 개발 중 **실제로 저질렀던 치명적인 실�
   -Register 없음). programs 병합 배포(EasyDownload 항목만, 구
   v1.8.65 서버 파일 삭제, 수동 파일 보존, 라이브 200·크기·해시 확인).
   설치·실기 확인은 사용자 몫.
+
+### v1.8.67/확장 1.7.32 javideo 세그먼트 fetch 타임아웃 (2027-01-03)
+- ADN-165 1080p가 세그먼트 3개(idx 0,1,2) 받은 뒤 멈추: content.js fetchSegmentsInIframe의 fetch와 relay safeSend에 타임아웃이 없어 한 요청이 매달리면 워커가 영원히 멈추는 구조.
+- 세그먼트 fetch에 AbortController 30초, relay에 Promise.race 30초 타임아웃 추가, 타임아웃 시 기존 3회 재시도로 진행. 100개마다 진행 로그, 최종 실패 세그먼트는 idx와 함께 로그(건너뛰기 없음, 불완전 완료 금지 유지).
+- 버전 1.8.66 -> 1.8.67 (rc/resource.h), 확장 1.7.31 -> 1.7.32.

@@ -276,18 +276,37 @@
         if (!segUrls.length) return;
         const CONCURRENCY = 4;
         let next = 0;
+        let done = 0;
         let loggedFirstErr = false;
+        // A hung fetch/relay must not stall a worker forever (ADN-165 stopped
+        // after 3 segments): time out after 30s and fall into the retry loop.
+        async function fetchWithTimeout(url, opts) {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 30000);
+          try {
+            return await fetch(url, Object.assign({}, opts, { signal: ctrl.signal }));
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+        function relayWithTimeout(msg) {
+          return Promise.race([
+            safeSend(msg),
+            new Promise((_, reject) => setTimeout(() => reject(new Error("relay timeout 30s")), 30000))
+          ]);
+        }
         async function worker() {
           while (next < segUrls.length) {
             const idx = next++;
             const segUrl = segUrls[idx];
+            let segOk = false;
             for (let attempt = 0; attempt < 3; attempt++) {
               try {
                 // Cross-origin CDNs returning Access-Control-Allow-Origin: * reject
                 // credentials: "include" per Fetch/CORS spec; match hls.js ("same-origin").
-                let r = await fetch(segUrl, { credentials: "same-origin" });
+                let r = await fetchWithTimeout(segUrl, { credentials: "same-origin" });
                 if (r.status === 401 || r.status === 403) {
-                  r = await fetch(segUrl, { credentials: "include" });
+                  r = await fetchWithTimeout(segUrl, { credentials: "include" });
                 }
                 if (!r.ok) {
                   if (!loggedFirstErr) {
@@ -298,13 +317,13 @@
                 }
                 const buf = await r.arrayBuffer();
                 const b64 = arrayBufferToBase64(buf);
-                const res = await safeSend({
+                const res = await relayWithTimeout({
                   action: "relayHlsSegment",
                   videoUrl: videoUrl,
                   idx: idx,
                   b64: b64
                 });
-                if (res && res.ok) break;
+                if (res && res.ok) { segOk = true; break; }
                 if (!loggedFirstErr) {
                   loggedFirstErr = true;
                   logBridge(`iframe seg ${idx} relay failed: ${res ? res.error : "no-resp"}`);
@@ -315,6 +334,14 @@
                   logBridge(`iframe seg ${idx} fetch err: ${String(e)}`);
                 }
               }
+            }
+            if (!segOk) {
+              // Never silently skip: the app must not merge an incomplete file.
+              logBridge(`iframe seg ${idx} FAILED after 3 attempts url=${segUrl}`);
+            }
+            done++;
+            if (done % 100 === 0 || done === segUrls.length) {
+              logBridge(`iframe fetchSegments progress ${done}/${segUrls.length}`);
             }
           }
         }
