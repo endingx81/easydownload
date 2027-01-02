@@ -318,6 +318,18 @@ void LocalServer::HandleClient(SOCKET clientSock) {
                               "Content-Type: application/json\r\n"
                               "Content-Length: " + std::to_string(json.length()) + "\r\n\r\n" + json;
             send(clientSock, res.data(), (int)res.size(), 0);
+        } else if (line.find("POST /hls-wanted") != std::string::npos) {
+            // Extension asks where to start sending segments so a resume
+            // skips the already-cached prefix instead of re-sending it.
+            bodyPos = request.find("\r\n\r\n");
+            std::string body = (bodyPos != std::string::npos) ? (contentLength > 0 ? request.substr(bodyPos + 4, contentLength) : request.substr(bodyPos + 4)) : "";
+            std::wstring videoUrlW = ExtractJsonString(body, "videoUrl");
+            int wanted = videoUrlW.empty() ? -1 : HlsSegmentBridge::Instance().GetWantedIndex(videoUrlW);
+            std::string json = "{\"status\":\"ok\",\"wanted\":" + std::to_string(wanted) + "}";
+            std::string res = "HTTP/1.1 200 OK\r\n" + corsHeaders +
+                              "Content-Type: application/json\r\n"
+                              "Content-Length: " + std::to_string(json.length()) + "\r\n\r\n" + json;
+            send(clientSock, res.data(), (int)res.size(), 0);
         } else if (line.find("POST /hls-segment") != std::string::npos) {
             // One HLS segment, fetched by the browser extension (the
             // edge 403s any non-browser fetch). Binary body; the video

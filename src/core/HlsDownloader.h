@@ -42,10 +42,14 @@ public:
     // Wait up to timeoutMs for the segment. False on timeout/abort/pause.
     bool WaitForSegment(const std::wstring& videoUrl, int index, std::string& outData, int timeoutMs, std::atomic<bool>& abortFlag, const std::atomic<bool>* pauseFlag = nullptr);
     void ClearVideo(const std::wstring& videoUrl);
+    // Index the consumer is currently waiting for, or -1 if none.
+    // The extension queries this to skip already-cached segments.
+    int GetWantedIndex(const std::wstring& videoUrl);
 private:
     std::mutex m_mutex;
     std::condition_variable m_cv;
     std::map<std::pair<std::wstring, int>, std::string> m_segments;
+    std::map<std::wstring, int> m_wanted;
     int64_t m_bufferedBytes{ 0 };
     // Backpressure cap: extension fetch (4 workers) can outrun the single
     // bridge consumer; without a cap a 1715-segment video buffers GBs.

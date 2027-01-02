@@ -1389,11 +1389,34 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             body: `bg downloadVideo tab=${videoTabId} playlistLen=${playlistContent.length} base=${playlistBaseUrl}`
           }).catch(() => {});
           if (playlistContent && videoTabId) {
+            // Ask the app where to start: on resume it already has the
+            // cached prefix and only needs segments from the first
+            // missing index. Poll briefly while the task starts and
+            // scans its cache; fall back to 0 (the app drops the
+            // already-cached prefix itself, so this is only an
+            // optimization, never a correctness requirement).
+            let startIndex = 0;
+            for (let i = 0; i < 30; i++) {
+              try {
+                const wr = await fetch(`${BRIDGE_URL}/hls-wanted`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ videoUrl: videoUrl })
+                });
+                const wd = await wr.json();
+                if (wd && typeof wd.wanted === "number" && wd.wanted >= 0) {
+                  startIndex = wd.wanted;
+                  break;
+                }
+              } catch (e) { break; }
+              await new Promise(r => setTimeout(r, 500));
+            }
             chrome.tabs.sendMessage(videoTabId, {
               action: "fetchSegments",
               videoUrl: videoUrl,
               playlistContent: playlistContent,
-              playlistBaseUrl: playlistBaseUrl
+              playlistBaseUrl: playlistBaseUrl,
+              startIndex: startIndex
             }).catch((e) => {
               fetch(`${BRIDGE_URL}/bridge-log`, {
                 method: "POST",

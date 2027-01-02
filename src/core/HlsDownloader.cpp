@@ -264,13 +264,27 @@ bool HlsSegmentBridge::DepositSegment(const std::wstring& videoUrl, int index, s
     auto key = std::make_pair(videoUrl, index);
     {
         std::unique_lock<std::mutex> lock(m_mutex);
+        // Resume deadlock guard: the extension sends from segment 0, but
+        // on resume the consumer only needs segments from the first
+        // missing index on. Anything below the wanted index is already
+        // cached on disk -- drop it immediately instead of letting it
+        // fill the backpressure buffer and starve the wanted segment.
+        auto wit = m_wanted.find(videoUrl);
+        if (wit != m_wanted.end() && index < wit->second) return true;
         // Backpressure: wait for the consumer to drain instead of buffering
         // the whole video in RAM. Re-deposit of an existing index replaces
         // it and never blocks. Give up after 120s (no consumer running) so
         // the extension sees a failure and retries the segment later.
         auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
-        while (m_segments.find(key) == m_segments.end() &&
+        // The wanted segment always bypasses the cap: out-of-order
+        // deposits of later segments must never block the one segment
+        // the consumer is waiting for.
+        bool isWanted = (wit != m_wanted.end() && index == wit->second);
+        while (!isWanted && m_segments.find(key) == m_segments.end() &&
                m_bufferedBytes + (int64_t)data.size() > kMaxBufferedBytes) {
+            // Wanted may have advanced past this index while waiting.
+            wit = m_wanted.find(videoUrl);
+            if (wit != m_wanted.end() && index < wit->second) return true;
             if (std::chrono::steady_clock::now() >= deadline) return false;
             m_cv.wait_for(lock, std::chrono::milliseconds(500));
         }
@@ -286,6 +300,19 @@ bool HlsSegmentBridge::DepositSegment(const std::wstring& videoUrl, int index, s
 bool HlsSegmentBridge::WaitForSegment(const std::wstring& videoUrl, int index, std::string& outData, int timeoutMs, std::atomic<bool>& abortFlag, const std::atomic<bool>* pauseFlag) {
     auto key = std::make_pair(videoUrl, index);
     std::unique_lock<std::mutex> lock(m_mutex);
+    // Register what we need and purge anything older (already cached):
+    // frees the backpressure buffer and lets DepositSegment drop the
+    // already-cached prefix the extension re-sends on resume.
+    m_wanted[videoUrl] = index;
+    for (auto it = m_segments.begin(); it != m_segments.end(); ) {
+        if (it->first.first == videoUrl && it->first.second < index) {
+            m_bufferedBytes -= (int64_t)it->second.size();
+            it = m_segments.erase(it);
+        } else ++it;
+    }
+    lock.unlock();
+    m_cv.notify_all();
+    lock.lock();
     auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     while (!abortFlag && !(pauseFlag && pauseFlag->load())) {
         auto it = m_segments.find(key);
@@ -307,9 +334,16 @@ bool HlsSegmentBridge::WaitForSegment(const std::wstring& videoUrl, int index, s
     return false;
 }
 
+int HlsSegmentBridge::GetWantedIndex(const std::wstring& videoUrl) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_wanted.find(videoUrl);
+    return it == m_wanted.end() ? -1 : it->second;
+}
+
 void HlsSegmentBridge::ClearVideo(const std::wstring& videoUrl) {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        m_wanted.erase(videoUrl);
         for (auto it = m_segments.begin(); it != m_segments.end(); ) {
             if (it->first.first == videoUrl) {
                 m_bufferedBytes -= (int64_t)it->second.size();

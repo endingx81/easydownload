@@ -260,7 +260,7 @@
     function logBridge(msg) {
       safeSend({ action: "bridgeLog", msg: String(msg) }).catch(() => {});
     }
-    async function fetchSegmentsInIframe(videoUrl, playlistContent, playlistBaseUrl) {
+    async function fetchSegmentsInIframe(videoUrl, playlistContent, playlistBaseUrl, startIndex) {
       if (location.hostname !== "play.javideo.net") return;
       if (activeBridgeVideoUrl === videoUrl) return;
       activeBridgeVideoUrl = videoUrl;
@@ -272,10 +272,11 @@
           if (!line || line.charAt(0) === "#") continue;
           try { segUrls.push(new URL(line, playlistBaseUrl || videoUrl).href); } catch (e) {}
         }
-        logBridge(`iframe fetchSegments start total=${segUrls.length} base=${playlistBaseUrl}`);
+        logBridge(`iframe fetchSegments start total=${segUrls.length} startIndex=${startIndex || 0} base=${playlistBaseUrl}`);
         if (!segUrls.length) return;
         const CONCURRENCY = 4;
-        let next = 0;
+        // Resume: skip the prefix the app already has cached.
+        let next = Math.min(Math.max(startIndex || 0, 0), segUrls.length);
         let done = 0;
         let loggedFirstErr = false;
         // A hung fetch/relay must not stall a worker forever (ADN-165 stopped
@@ -353,7 +354,7 @@
     if (location.hostname === "play.javideo.net") {
       chrome.runtime.onMessage.addListener((msg) => {
         if (msg && msg.action === "fetchSegments" && msg.videoUrl) {
-          fetchSegmentsInIframe(msg.videoUrl, msg.playlistContent || "", msg.playlistBaseUrl || "");
+          fetchSegmentsInIframe(msg.videoUrl, msg.playlistContent || "", msg.playlistBaseUrl || "", msg.startIndex || 0);
         }
       });
     }
